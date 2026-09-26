@@ -5,6 +5,8 @@
 # line. An absent file or key means the default below. Inline `# comments` are fine.
 # Your own tools may keep extra keys there; Keel ignores them, and warns only on a key ONE typo away
 # from a key listed here (LESSON_KB → LESSONS_KB), since a misspelled cap is otherwise silently off.
+# A key that only adds or drops a word of a known one (HANDOVER_TOKENS vs HANDOVER_LINE_TOKENS) is
+# treated as the project's own key and never flagged.
 #
 # --- line caps of the always-loaded memory files (SessionStart warns on overflow) ---
 # HANDOVER=150            # lines in HANDOVER.md

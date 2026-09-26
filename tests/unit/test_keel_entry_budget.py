@@ -392,3 +392,11 @@ def test_an_undecodable_byte_in_keel_caps_does_not_silence_check(handover):
     assert eb.read_caps(str(handover)) == {"LESSONS_ENTRY": 20}
     assert eb.max_lines(str(handover), {"cap_key": "LESSONS_ENTRY", "default": 8}) == 20, \
         "one parser: spaces around '=' used to fall back to the default in the entry gate only"
+
+
+def test_a_project_key_that_is_a_word_subset_of_a_known_key_is_not_a_typo(handover):
+    """HANDOVER_TOKENS (a project's whole-file token cap) scored 0.857 against HANDOVER_LINE_TOKENS."""
+    (handover / ".claude" / "keel-caps").write_text("HANDOVER_TOKENS=5000\nLESSONS_TOKENS=9000\nTASKS_KBB=3\n")
+    eb = _load_hook()
+    notes = eb.caps_notes(str(handover))
+    assert len(notes) == 1 and "`TASKS_KBB`" in notes[0], notes

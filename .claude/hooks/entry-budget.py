@@ -256,6 +256,13 @@ def caps_notes(root):
         if k in KNOWN_CAP_KEYS:
             continue
         close = difflib.get_close_matches(k, sorted(KNOWN_CAP_KEYS), n=1, cutoff=0.85)
+        # A key whose words are a subset/superset of a known key's words is a DIFFERENT key the
+        # project reads itself (HANDOVER_TOKENS vs HANDOVER_LINE_TOKENS scored 0.857 and warned every
+        # session on a live project — a warning that never goes quiet trains people to ignore it).
+        if close:
+            a, b = set(k.split("_")), set(close[0].split("_"))
+            if a < b or b < a:
+                close = []
         if close:
             out.append("[keel] .claude/keel-caps: `%s` is not a key Keel reads — did you mean `%s`? "
                        "(an unknown key is ignored silently; see .claude/keel-caps.example)" % (k, close[0]))
