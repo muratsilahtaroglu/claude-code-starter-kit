@@ -127,6 +127,10 @@ The verdicts differ, because the orchestrator takes no work items of its own (§
    reproducing an invented one. A refuted premise costs one cheap read; an invented one costs a round.
    Mark the premise `H:` in the item text — it is a hypothesis, not a fact — and write the item's
    TIER (T0/T1/T2, §10.41) on the line: the tier decides how much ceremony the delivery gets.
+   **Record WHO assigned it** in the spec's header, one fixed line:
+   `**Assigned by:** <owner|orchestrator|@lane> · <YYYY-MM-DD> · origin: <owner|orchestrator|self|review_finding|discovered>`
+   (a lane's own `[proposal]` that you accepted is `origin: self`, plus `requested by @<lane>`). `/keel-board` reads this
+   line as the RECORDED assigner. Without it the board can only guess, and the field had the line on 11–42% of specs.
    **An item proposal carries four things before it reaches the board:** the problem in one sentence
    (the owner's words verbatim if they said it) · a SURFACE COUNT found by search, not memory (does the
    product already have this kind of surface? then the item IMPROVES it, it does not add one) · the

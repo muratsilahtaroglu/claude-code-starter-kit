@@ -54,6 +54,24 @@ projects untouched · fails open · the block is logged with @attribution). Orig
 team design of 2026-08-19 — a permission rule cannot express "by target", so the topology had to
 become a hook (`reports/2026-08-19-agent-team-messaging.md`). KIT-OWNED.
 
+`test_keel_board.py` — the human work board (`/keel-board`, 72 cases: item-id spellings from the
+field (`me137r2`, `CO-LO r9`, `ka4/1`, `E-abs`) with git shas and plain words rejected · free-text
+id columns · TR/EN status tokens + a project's own map · index status as the last field, inside
+backticks or a dated `closed … verdict` · the assigner line at a line start, mid-line after `·`,
+with or without a colon, `atama` in prose ignored · the FIRST actor named is the assigner
+(`@orch (owner away)` is the orchestrator; a relayed "on the owner's choice" is the owner; an
+@tag resolved against the roster) · the canonical `origin:` line (exactly one token) and `requested by @lane` win; free text only fills a gap ·
+dates inside file names (`_fix_2026-…`, where `\b` never fires) so a newer round beats an older
+closed line, while on the SAME date a closed/rejected verdict outranks an open or status-less line · another item's cited spec is evidence, not this item's record · free-text words
+(`re-run`) never become ids, duplicate TASKS ids warn · board REQUESTS: a `[proposal]` tag is recorded,
+a delivery log is not a proposal · one synthetic team project merged end to end (TASKS + index +
+unindexed spec found by name + status file + review credit) · unreadable lines counted, never
+silent · schema file in sync · the server: only in-repo `.md`, no symlink/dotfile/secret name,
+strong secret words anywhere in a name but `token-budget`/`key-decisions` readable, secret-named dirs and plurals, in-repo symlinks, Host-header check, read-only, busy port is a
+message, `.keel/` self-ignoring, serves the snapshot and never rebuilds it). Skips visibly without
+pydantic (`make tools-install`). Origin: the first live run against two field projects (2026-12-02)
+found the assigner on 3 items until the mid-line spelling was matched (then 87). KIT-OWNED.
+
 `test_keel_team_addresses.py` — the identity→address resolver (20 cases: healthy lane · closed
 window · reverted display name flagged as NAME_MISMATCH not death · one session-id in two windows ·
 unregistered live session · per-identity aggregation so a stale dead row beside a live one stays

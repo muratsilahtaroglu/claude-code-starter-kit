@@ -95,7 +95,9 @@ line is load-bearing: the reground hook greps it):
     - Workboard — your ONLY write surface besides spec/fix files: `reports/team/<name>/board.md` with
       three sections: lane MIRROR (id · done-when · live status/progress) · findings INBOX
       (`[gotcha]/[fail]/[rule]` lines the MOMENT they happen, §9.31 — orchestrator promotes them) ·
-      REQUESTS to the orchestrator (blockers, out-of-scope finds). Delivering: solution-note FILE in
+      REQUESTS to the orchestrator (blockers, out-of-scope finds; NEW work you think is needed is a
+      `- [proposal] <what + why>` line. You never open an item yourself; the orchestrator accepts
+      it as `origin: self`, and `/keel-board` lists open proposals as unplanned work). Delivering: solution-note FILE in
       your folder + mark `delivered` on YOUR board — the orchestrator moves a T2 item to `## Review`,
       closes a T0/T1 item by running its done-when once (§10.41 tiers), and writes the index line
       (§10.40 file-first).

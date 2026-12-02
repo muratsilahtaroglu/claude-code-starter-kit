@@ -76,3 +76,13 @@ jobs:
           fi
           pip install pytest==8.3.4
           pytest tests/unit/test_keel_hooks.py -q
+
+      - name: Work-board matrix (/keel-board)
+        run: |
+          set -euo pipefail
+          if [ ! -f tests/unit/test_keel_board.py ] || [ ! -f requirements/tools.lock ]; then
+            echo "No work-board tool in this project — skipping."
+            exit 0
+          fi
+          pip install --require-hashes -r requirements/tools.lock
+          pytest tests/unit/test_keel_board.py -q

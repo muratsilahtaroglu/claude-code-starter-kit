@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Work Board</title>
+<style>
+:root {
+  --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a64; --line: #e3e1da;
+  --accent: #2f5d8a; --chip: #efede6;
+  --s-working: #c77d12; --s-assigned: #5b7fa6; --s-blocked: #b23b3b; --s-parked: #8a7f6a;
+  --s-delivered: #6d5cae; --s-verified: #2e7d6b; --s-closed: #3d7a35; --s-rejected: #9a4a4a;
+  --s-refuted: #7a6a2a; --s-planned: #888379; --s-proposed: #b0567f; --s-unknown: #a3a19a;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161614; --panel: #1f1f1c; --ink: #ecebe6; --muted: #a09e96; --line: #33322e;
+    --accent: #7fb0e0; --chip: #2b2a26;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161614; --panel: #1f1f1c; --ink: #ecebe6; --muted: #a09e96; --line: #33322e;
+  --accent: #7fb0e0; --chip: #2b2a26;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 14px/1.45 -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif; }
+header { padding: 14px 20px 10px; border-bottom: 1px solid var(--line); background: var(--panel); }
+header h1 { margin: 0; font-size: 18px; font-weight: 650; }
+.sub { color: var(--muted); font-size: 12.5px; margin-top: 3px; }
+.focus { margin-top: 8px; font-size: 13px; max-width: 1100px; }
+.stale { color: var(--s-blocked); font-weight: 600; }
+nav { display: flex; gap: 4px; padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--line);
+  overflow-x: auto; }
+nav button { border: 0; background: none; color: var(--muted); padding: 10px 12px; cursor: pointer;
+  font: inherit; border-bottom: 2px solid transparent; white-space: nowrap; }
+nav button.on { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+main { padding: 16px 20px 40px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+.grid { display: grid; gap: 12px; }
+.g4 { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+.kpi b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+.kpi span { color: var(--muted); font-size: 12px; }
+h2 { font-size: 15px; margin: 20px 0 8px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; font-size: 12px; }
+.chip { display: inline-block; padding: 1px 7px; border-radius: 10px; background: var(--chip);
+  font-size: 11.5px; white-space: nowrap; }
+.st { color: #fff; }
+.badge-inf { border: 1px dashed var(--muted); background: transparent; color: var(--muted); }
+.badge-unk { background: transparent; color: var(--s-unknown); border: 1px solid var(--line); }
+.filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; align-items: center; }
+.filters input, .filters select { font: inherit; padding: 5px 8px; border: 1px solid var(--line);
+  border-radius: 6px; background: var(--panel); color: var(--ink); }
+.cols { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(230px, 1fr); gap: 10px;
+  overflow-x: auto; padding-bottom: 6px; }
+.col h3 { font-size: 12.5px; margin: 0 0 8px; color: var(--muted); text-transform: uppercase;
+  letter-spacing: .03em; display: flex; justify-content: space-between; }
+.item { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--c, var(--line));
+  border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; cursor: pointer; }
+.item:hover { border-color: var(--accent); }
+.item .id { font-weight: 650; font-size: 12.5px; }
+.item .t { margin: 3px 0 5px; font-size: 13px; }
+.item .meta { display: flex; flex-wrap: wrap; gap: 4px; font-size: 11.5px; color: var(--muted); }
+.more { color: var(--muted); font-size: 12px; padding: 4px; }
+#drawer { position: fixed; inset: 0 0 0 auto; width: min(720px, 100%); background: var(--panel);
+  border-left: 1px solid var(--line); box-shadow: -8px 0 24px rgba(0,0,0,.12); transform: translateX(105%);
+  transition: transform .18s ease; overflow-y: auto; z-index: 10; padding: 18px 20px 40px; }
+#drawer.open { transform: none; }
+#drawer .x { float: right; border: 0; background: var(--chip); color: var(--ink); border-radius: 6px;
+  padding: 4px 10px; cursor: pointer; font: inherit; }
+dl { display: grid; grid-template-columns: 140px 1fr; gap: 6px 12px; margin: 12px 0; font-size: 13px; }
+dt { color: var(--muted); }
+dd { margin: 0; }
+.tl { border-left: 2px solid var(--line); margin-left: 6px; padding-left: 12px; }
+.tl div { margin-bottom: 6px; font-size: 13px; }
+.tl small { color: var(--muted); }
+a, .link { color: var(--accent); cursor: pointer; text-decoration: none; }
+pre.doc { white-space: pre-wrap; word-break: break-word; background: var(--bg); border: 1px solid var(--line);
+  border-radius: 6px; padding: 10px; font-size: 12.5px; max-height: 60vh; overflow: auto; }
+.phase-v { margin-bottom: 14px; }
+.bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--chip); }
+.bar i { display: block; }
+.muted { color: var(--muted); }
+.empty { color: var(--muted); padding: 20px; text-align: center; }
+@media (max-width: 640px) {
+  header, main { padding-left: 16px; padding-right: 16px; }
+  dl { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Work Board</h1>
+  <div class="sub" id="sub"></div>
+  <div class="focus" id="focus"></div>
+</header>
+<nav id="tabs"></nav>
+<main id="main"><div class="empty">…</div></main>
+<aside id="drawer"></aside>
+<script>
+"use strict";
+const LANG0 = "__KEEL_LANG__";
+const T = {
+  en: { overview: "Overview", board: "Board", unplanned: "Unplanned", people: "People", health: "Data health",
+    generated: "snapshot taken", stale: "stale — run /keel-board to refresh", kit: "kit", version: "current version",
+    focus: "Current focus", phases: "Phases by version", fixlog: "Recent fix log", releases: "Releases (git tags)",
+    items: "items", open: "open", search: "Search id or title…", allp: "everyone", allph: "all phases",
+    allo: "any origin", alla: "any assigner", closedDays: "closed in last", days: "days", all: "all",
+    status: { proposed: "Proposed", planned: "Planned", assigned: "Assigned", working: "Working", blocked: "Blocked",
+      parked: "Parked", delivered: "Delivered", verified: "Verified", closed: "Closed", rejected: "Rejected",
+      refuted: "Refuted", unknown: "Unknown" },
+    origin: { owner: "owner", orchestrator: "orchestrator", self: "agent's own", review_finding: "review finding",
+      discovered: "discovered", unknown: "unknown" },
+    conf: { recorded: "recorded", inferred: "inferred", unknown: "unknown" },
+    f: { assignee: "Assignee", assigned_by: "Assigned by", origin: "Origin", phase: "Phase", epic: "Epic", tier: "Tier",
+      status: "Status", done_when: "Done when", owner_part: "Owner's part", due: "Due", rounds: "Rework rounds",
+      created: "First seen", closed: "Closed", lane: "Lane", requested_by: "Requested by", summary: "What & why" },
+    contrib: "Who did which part", artifacts: "Files", events: "History", role: { spec: "spec", implement: "implementation",
+      review: "review", verify: "verification", owner_test: "owner test", comprehension: "comprehension gate", report: "report" },
+    close: "Close", nowDoing: "Right now", active: "active", delivered: "delivered", closedN: "closed",
+    unplannedHelp: "Work nobody planned up front: an agent's own proposals, discovered items, review findings, and items with no phase.",
+    healthHelp: "What the board could only guess. 'inferred' = read from a pattern, not a recorded field.",
+    warnings: "Warnings", assignerShare: "Assigner known", indexLines: "index lines without an id", missing: "not on disk",
+    onBoard: "on TASKS now", gate: "gate", scopeAll: "all sources", scopeBoard: "on TASKS only",
+    scopeIndex: "index only", indexOnly: "index only", staleLive: "open in the index but not on TASKS (stale status?)" },
+  tr: { overview: "Genel bakış", board: "Pano", unplanned: "Plansız işler", people: "Kişiler", health: "Veri sağlığı",
+    generated: "anlık görüntü", stale: "eski — yenilemek için /keel-board çalıştırın", kit: "kit", version: "güncel sürüm",
+    focus: "Şu anki odak", phases: "Sürüme göre fazlar", fixlog: "Son düzeltme kaydı", releases: "Sürümler (git etiketleri)",
+    items: "kalem", open: "açık", search: "Kimlik veya başlık ara…", allp: "herkes", allph: "tüm fazlar",
+    allo: "her kaynak", alla: "her atayan", closedDays: "son", days: "günde kapananlar", all: "tümü",
+    status: { proposed: "Önerilen", planned: "Planlı", assigned: "Atandı", working: "Çalışılıyor", blocked: "Bloke",
+      parked: "Bekletiliyor", delivered: "Teslim edildi", verified: "Doğrulandı", closed: "Kapandı", rejected: "Reddedildi",
+      refuted: "Öncül çürütüldü", unknown: "Bilinmiyor" },
+    origin: { owner: "owner", orchestrator: "orkestratör", self: "ajanın kendi önerisi", review_finding: "review bulgusu",
+      discovered: "keşfedilen", unknown: "bilinmiyor" },
+    conf: { recorded: "kayıtlı", inferred: "tahmin", unknown: "bilinmiyor" },
+    f: { assignee: "Sorumlu", assigned_by: "Atayan", origin: "Kaynak", phase: "Faz", epic: "Epik", tier: "Seviye",
+      status: "Durum", done_when: "Bitti sayılır", owner_part: "Owner'ın payı", due: "Son tarih", rounds: "Tekrar turları",
+      created: "İlk görülme", closed: "Kapanış", lane: "Şerit", requested_by: "İsteyen", summary: "Ne ve neden" },
+    contrib: "Kim hangi kısmı yaptı", artifacts: "Dosyalar", events: "Geçmiş", role: { spec: "spec", implement: "uygulama",
+      review: "review", verify: "doğrulama", owner_test: "owner testi", comprehension: "kavrama kapısı", report: "rapor" },
+    close: "Kapat", nowDoing: "Şu an", active: "aktif", delivered: "teslim", closedN: "kapanan",
+    unplannedHelp: "Önceden planlanmamış işler: ajanların kendi önerileri, keşfedilenler, review bulguları ve fazı olmayan kalemler.",
+    healthHelp: "Panonun yalnızca tahmin edebildikleri. 'tahmin' = kayıtlı bir alandan değil, bir kalıptan okundu.",
+    warnings: "Uyarılar", assignerShare: "Atayanı belli", indexLines: "kimliksiz indeks satırı", missing: "diskte yok",
+    onBoard: "şu an TASKS'ta", gate: "kapı", scopeAll: "tüm kaynaklar", scopeBoard: "yalnız TASKS'takiler",
+    scopeIndex: "yalnız indekstekiler", indexOnly: "yalnız indekste", staleLive: "indekste açık ama TASKS'ta yok (durum bayat olabilir)" },
+};
+let lang = (() => { try { return localStorage.getItem("kb-lang") || null; } catch (e) { return null; } })()
+  || (T[LANG0] ? LANG0 : "en");
+let B = null, tab = "board";
+const state = { q: "", person: "", phase: "", origin: "", conf: "", closedDays: 14, scope: "" };
+const LIVE = ["assigned", "working", "blocked", "parked", "delivered", "verified"];
+const lastDate = i => [i.created_at, ...i.artifacts.map(a => a.date), ...i.events.map(e => e.at)].filter(Boolean).sort().pop() || "";
+const L = () => T[lang];
+const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const sc = s => `var(--s-${s})`;
+const stChip = s => `<span class="chip st" style="background:${sc(s)}">${esc(L().status[s] || s)}</span>`;
+function confBadge(p) {
+  if (!p || !p.value) return `<span class="chip badge-unk">${esc(L().conf.unknown)}</span>`;
+  const cls = p.confidence === "recorded" ? "" : (p.confidence === "inferred" ? "badge-inf" : "badge-unk");
+  const mark = p.confidence === "recorded" ? "" : " ?";
+  return `<span class="chip ${cls}" title="${esc(L().conf[p.confidence])}${p.note ? ": " + esc(p.note) : ""}">${esc(p.value)}${mark}</span>`;
+}
+const daysAgo = d => d ? (Date.now() - new Date(d).getTime()) / 864e5 : Infinity;
+
+async function load() {
+  const r = await fetch("/api/board");
+  const j = await r.json();
+  if (j.error) { document.getElementById("main").innerHTML = `<div class="card">${esc(j.error)}</div>`; return; }
+  B = j; render();
+}
+
+function header() {
+  document.getElementById("title").textContent = B.project;
+  const age = daysAgo(B.generated_at);
+  const v = B.current_versions.length ? B.current_versions.join(", ") : "—";
+  document.getElementById("sub").innerHTML =
+    `${esc(L().version)}: <b>${esc(v)}</b> · ${esc(L().generated)}: ${esc(B.generated_at.replace("T", " "))}` +
+    (age > 1 ? ` · <span class="stale">${esc(L().stale)}</span>` : "") +
+    ` · ${esc(L().kit)} ${esc(B.kit_version || "?")} · <span class="link" id="lng">${lang === "tr" ? "EN" : "TR"}</span>`;
+  document.getElementById("lng").onclick = () => { lang = lang === "tr" ? "en" : "tr"; try { localStorage.setItem("kb-lang", lang); } catch (e) {} render(); };
+  document.getElementById("focus").innerHTML = B.current_focus ? `<b>${esc(L().focus)}:</b> ${esc(B.current_focus)}` : "";
+  const tabs = ["overview", "board", "unplanned", "people", "health"];
+  document.getElementById("tabs").innerHTML = tabs.map(t => `<button data-t="${t}" class="${t === tab ? "on" : ""}">${esc(L()[t])}</button>`).join("");
+  document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { tab = b.dataset.t; render(); });
+}
+
+function render() {
+  if (!B) return;
+  document.documentElement.lang = lang;
+  header();
+  const m = document.getElementById("main");
+  m.innerHTML = ({ overview, board, unplanned, people, health })[tab]();
+  m.querySelectorAll("[data-item]").forEach(el => el.onclick = () => openItem(el.dataset.item));
+  m.querySelectorAll("[data-f]").forEach(el => el.oninput = el.onchange = () => { state[el.dataset.f] = el.value; renderKeepFocus(el.dataset.f); });
+}
+function renderKeepFocus(f) {
+  const pos = document.activeElement && document.activeElement.selectionStart;
+  render();
+  const el = document.querySelector(`[data-f="${f}"]`);
+  if (el) { el.focus(); if (pos != null && el.setSelectionRange) try { el.setSelectionRange(pos, pos); } catch (e) {} }
+}
+
+function overview() {
+  const S = B.stats, total = S.items || 1;
+  const order = ["working", "assigned", "blocked", "parked", "delivered", "verified", "planned", "proposed", "closed", "rejected", "refuted", "unknown"];
+  const live = B.items.filter(i => !["closed", "rejected", "refuted"].includes(i.status)).length;
+  const bar = order.filter(s => S.by_status[s]).map(s => `<i style="width:${100 * S.by_status[s] / total}%;background:${sc(s)}" title="${esc(L().status[s])} ${S.by_status[s]}"></i>`).join("");
+  const legend = order.filter(s => S.by_status[s]).map(s => `${stChip(s)} ${S.by_status[s]}`).join(" ");
+  const byV = {};
+  B.phases.forEach(p => { const v = p.version || "—"; (byV[v] = byV[v] || []).push(p); });
+  const vs = Object.keys(byV).sort((a, b) => (B.current_versions.includes(b) - B.current_versions.includes(a)) || b.localeCompare(a, undefined, { numeric: true }));
+  const phaseHtml = vs.map(v => `<div class="phase-v card"><b>${esc(v)}</b> ${B.current_versions.includes(v) ? `<span class="chip">${esc(L().version)}</span>` : ""}
+    <table><tr><th>id</th><th>${esc(L().f.phase)}</th><th>${esc(L().f.status)}</th><th>${esc(L().f.assignee)}</th><th>${esc(L().gate)}</th><th></th></tr>
+    ${byV[v].map(p => `<tr><td><b>${esc(p.id)}</b></td><td>${esc(p.title)}</td><td>${stChip(p.status === "wip" ? "working" : p.status === "done" ? "closed" : p.status === "blocked" ? "blocked" : "planned")}</td>
+      <td>${esc(p.owners.join(", "))}</td><td class="muted">${esc((p.gate || "").slice(0, 220))}</td><td class="muted">${esc(p.since || "")}</td></tr>`).join("")}</table></div>`).join("");
+  return `<div class="grid g4">
+      <div class="card kpi"><b>${S.items}</b><span>${esc(L().items)}</span></div>
+      <div class="card kpi"><b>${live}</b><span>${esc(L().open)}</span></div>
+      <div class="card kpi"><b>${B.items.filter(i => i.on_board).length}</b><span>${esc(L().onBoard)}</span></div>
+      <div class="card kpi"><b>${B.phases.filter(p => p.status === "wip").length}</b><span>wip ${esc(L().f.phase).toLowerCase()}</span></div>
+    </div>
+    <div class="card" style="margin-top:12px"><div class="bar">${bar}</div><div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px">${legend}</div></div>
+    <h2>${esc(L().phases)}</h2>${phaseHtml || `<div class="empty">PLAN.md —</div>`}
+    <h2>${esc(L().fixlog)}</h2><div class="card"><table>${B.fix_log.slice(-10).reverse().map(f => `<tr><td class="muted">${esc(f.date || "")}</td><td>${esc(f.fix)}</td><td>${esc(f.phase || "")}</td></tr>`).join("") || "<tr><td>—</td></tr>"}</table></div>
+    <h2>${esc(L().releases)}</h2><div class="card">${B.releases.slice(0, 15).map(r => `<span class="chip">${esc(r.tag)} <span class="muted">${esc(r.date || "")}</span></span>`).join(" ") || "—"}</div>`;
+}
+
+function filters(withClosed) {
+  const ppl = B.people.map(p => `<option value="${esc(p.id)}" ${state.person === p.id ? "selected" : ""}>${esc(p.id)}</option>`).join("");
+  const ph = B.phases.map(p => `<option value="${esc(p.id)}" ${state.phase === p.id ? "selected" : ""}>${esc(p.id)}</option>`).join("");
+  const og = Object.keys(L().origin).map(o => `<option value="${o}" ${state.origin === o ? "selected" : ""}>${esc(L().origin[o])}</option>`).join("");
+  const cf = Object.keys(L().conf).map(o => `<option value="${o}" ${state.conf === o ? "selected" : ""}>${esc(L().f.assigned_by)}: ${esc(L().conf[o])}</option>`).join("");
+  return `<div class="filters">
+    <input data-f="q" placeholder="${esc(L().search)}" value="${esc(state.q)}">
+    <select data-f="person"><option value="">${esc(L().allp)}</option>${ppl}</select>
+    <select data-f="phase"><option value="">${esc(L().allph)}</option>${ph}</select>
+    <select data-f="origin"><option value="">${esc(L().allo)}</option>${og}</select>
+    <select data-f="conf"><option value="">${esc(L().alla)}</option>${cf}</select>
+    <select data-f="scope"><option value="">${esc(L().scopeAll)}</option><option value="board" ${state.scope === "board" ? "selected" : ""}>${esc(L().scopeBoard)}</option><option value="index" ${state.scope === "index" ? "selected" : ""}>${esc(L().scopeIndex)}</option></select>
+    ${withClosed ? `<span class="muted">${esc(L().closedDays)}</span><select data-f="closedDays">${[7, 14, 30, 90, 9999].map(d => `<option value="${d}" ${+state.closedDays === d ? "selected" : ""}>${d === 9999 ? esc(L().all) : d}</option>`).join("")}</select><span class="muted">${lang === "tr" ? esc(L().days) : esc(L().days)}</span>` : ""}
+  </div>`;
+}
+function match(i) {
+  const q = state.q.trim().toLowerCase();
+  if (q && !(i.id.toLowerCase().includes(q) || (i.title || "").toLowerCase().includes(q) || (i.summary || "").toLowerCase().includes(q))) return false;
+  if (state.person && i.assignee !== state.person && !i.contributions.some(c => c.who === state.person) && i.requested_by !== state.person) return false;
+  if (state.phase && i.phase !== state.phase) return false;
+  if (state.origin && i.origin !== state.origin) return false;
+  if (state.conf && i.assigned_by.confidence !== state.conf) return false;
+  if (state.scope === "board" && !i.on_board) return false;
+  if (state.scope === "index" && i.on_board) return false;
+  return true;
+}
+function card(i) {
+  return `<div class="item" style="--c:${sc(i.status)}" data-item="${esc(i.id)}">
+    <div class="id">${esc(i.id)} ${i.tier ? `<span class="chip">${esc(i.tier)}</span>` : ""} ${!i.on_board && LIVE.includes(i.status) ? `<span class="chip badge-unk" title="${esc(L().staleLive)}">${esc(L().indexOnly)} · ${esc(lastDate(i))}</span>` : ""}</div>
+    <div class="t">${esc(i.title)}</div>
+    <div class="meta">${i.assignee ? `<span>👤 ${esc(i.assignee)}</span>` : ""}<span>← ${confBadge(i.assigned_by)}</span>${i.phase ? `<span class="chip">${esc(i.phase)}</span>` : ""}${i.due ? `<span>⏱ ${esc(i.due)}</span>` : ""}</div>
+  </div>`;
+}
+function board() {
+  const cols = [["proposed", "planned"], ["assigned"], ["working"], ["blocked", "parked"], ["delivered"], ["verified"], ["closed", "rejected", "refuted"]];
+  const its = B.items.filter(match);
+  const html = cols.map(group => {
+    let list = its.filter(i => group.includes(i.status));
+    if (group.includes("closed")) list = list.filter(i => daysAgo(i.closed_at || i.created_at) <= +state.closedDays);
+    const shown = list.slice(0, 60);
+    return `<div class="col"><h3><span>${group.map(s => esc(L().status[s])).join(" / ")}</span><span>${list.length}</span></h3>
+      ${shown.map(card).join("")}${list.length > shown.length ? `<div class="more">+${list.length - shown.length}</div>` : ""}</div>`;
+  }).join("");
+  const unk = its.filter(i => i.status === "unknown").length;
+  return filters(true) + `<div class="cols">${html}</div>` + (unk ? `<p class="muted">${esc(L().status.unknown)}: ${unk} — ${esc(L().health)}</p>` : "");
+}
+function unplanned() {
+  const its = B.items.filter(i => ["self", "discovered", "review_finding"].includes(i.origin) || (!i.phase && !["closed", "rejected", "refuted"].includes(i.status) && i.on_board));
+  const groups = { self: [], discovered: [], review_finding: [], nophase: [] };
+  its.filter(match).forEach(i => (groups[["self", "discovered", "review_finding"].includes(i.origin) ? i.origin : "nophase"] || groups.nophase).push(i));
+  const name = { self: L().origin.self, discovered: L().origin.discovered, review_finding: L().origin.review_finding, nophase: lang === "tr" ? "Fazı olmayan açık kalemler" : "Open items with no phase" };
+  return `<p class="muted">${esc(L().unplannedHelp)}</p>` + filters(false) + `<div class="cols">` +
+    Object.keys(groups).map(k => `<div class="col"><h3><span>${esc(name[k])}</span><span>${groups[k].length}</span></h3>${groups[k].slice(0, 80).map(card).join("") || `<div class="more">—</div>`}</div>`).join("") + `</div>`;
+}
+function people() {
+  const rows = B.people.map(p => {
+    const mine = B.items.filter(i => i.assignee === p.id);
+    const act = mine.filter(i => ["assigned", "working", "blocked"].includes(i.status)).length;
+    const del = mine.filter(i => ["delivered", "verified"].includes(i.status)).length;
+    const cl = mine.filter(i => i.status === "closed").length;
+    const parts = {};
+    B.items.forEach(i => i.contributions.forEach(c => { if (c.who === p.id) parts[c.role] = (parts[c.role] || 0) + 1; }));
+    const partHtml = Object.keys(parts).map(r => `<span class="chip">${esc(L().role[r] || r)} ${parts[r]}</span>`).join(" ");
+    const now = p.now_text ? `${p.now_state ? stChip(p.now_state === "idle" ? "unknown" : p.now_state) + " " : ""}<span class="muted">${esc(p.now_at || "")}</span> ${esc(p.now_text)}` : "";
+    return `<tr><td><b>${esc(p.id)}</b><div class="muted">${esc(p.kind)}${p.role ? " · " + esc(p.role.slice(0, 80)) : ""}</div></td>
+      <td>${act}</td><td>${del}</td><td>${cl}</td><td>${partHtml}</td><td style="max-width:380px">${now}</td></tr>`;
+  }).join("");
+  return `<div class="card" style="overflow-x:auto"><table><tr><th></th><th>${esc(L().active)}</th><th>${esc(L().delivered)}</th><th>${esc(L().closedN)}</th><th>${esc(L().contrib)}</th><th>${esc(L().nowDoing)}</th></tr>${rows}</table></div>`;
+}
+function health() {
+  const S = B.stats, c = S.assigner_confidence, tot = S.items || 1;
+  const pct = k => Math.round(100 * (c[k] || 0) / tot);
+  return `<p class="muted">${esc(L().healthHelp)}</p>
+    <div class="grid g4">
+      <div class="card kpi"><b>${pct("recorded")}%</b><span>${esc(L().assignerShare)} (${esc(L().conf.recorded)})</span></div>
+      <div class="card kpi"><b>${pct("inferred")}%</b><span>${esc(L().conf.inferred)}</span></div>
+      <div class="card kpi"><b>${pct("unknown")}%</b><span>${esc(L().conf.unknown)}</span></div>
+      <div class="card kpi"><b>${S.index_lines_unparsed}/${S.index_lines}</b><span>${esc(L().indexLines)}</span></div>
+      <div class="card kpi"><b>${B.items.filter(i => !i.on_board && LIVE.includes(i.status)).length}</b><span>${esc(L().staleLive)}</span></div>
+    </div>
+    <h2>${esc(L().warnings)} (${B.warnings.length})</h2>
+    <div class="card"><table>${B.warnings.slice(0, 200).map(w => `<tr><td class="muted">${esc(w.source)}</td><td>${esc(w.message)}</td></tr>`).join("") || "<tr><td>—</td></tr>"}</table></div>
+    <p class="muted">${S.build_seconds}s</p>`;
+}
+
+function openItem(id) {
+  const i = B.items.find(x => x.id === id);
+  if (!i) return;
+  const F = L().f;
+  const row = (k, v) => v ? `<dt>${esc(k)}</dt><dd>${v}</dd>` : "";
+  const contrib = i.contributions.slice().sort((a, b) => (a.at || "").localeCompare(b.at || ""));
+  const d = document.getElementById("drawer");
+  d.innerHTML = `<button class="x" id="dx">${esc(L().close)}</button>
+    <h2 style="margin-top:0">${esc(i.id)} ${stChip(i.status)}</h2>
+    <div style="font-size:15px">${esc(i.title)}</div>
+    ${i.summary ? `<p>${esc(i.summary)}</p>` : ""}
+    <dl>
+      ${row(F.assignee, esc(i.assignee))}
+      ${row(F.assigned_by, confBadge(i.assigned_by) + (i.assigned_by.note ? ` <span class="muted">${esc(i.assigned_by.note)}</span>` : "") + (i.assigned_by.source ? `<div class="muted">${esc(i.assigned_by.source)}</div>` : ""))}
+      ${row(F.origin, esc(L().origin[i.origin] || i.origin))}
+      ${row(F.requested_by, esc(i.requested_by))}
+      ${row(F.phase, esc(i.phase))}${row(F.epic, esc(i.epic))}${row(F.tier, esc(i.tier))}${row(F.lane, esc(i.lane))}
+      ${row(F.status, esc(i.status_raw || "") + (i.status_source ? ` <span class="muted">(${esc(i.status_source)})</span>` : ""))}
+      ${row(F.done_when, esc(i.done_when))}${row(F.owner_part, esc(i.owner_part))}${row(F.due, esc(i.due))}
+      ${row(F.rounds, esc(i.rounds.join(", ")))}${row(F.created, esc(i.created_at))}${row(F.closed, esc(i.closed_at))}
+    </dl>
+    <h2>${esc(L().contrib)}</h2>
+    <div class="tl">${contrib.map(c => `<div><b>${esc(c.who)}</b> — ${esc(L().role[c.role] || c.role)}${c.confidence !== "recorded" ? ` <span class="chip badge-inf">${esc(L().conf[c.confidence])}</span>` : ""} <small>${esc(c.at || "")}</small>${c.artifact ? ` · <span class="link" data-file="${esc(c.artifact)}">${esc(c.artifact.split("/").pop())}</span>` : ""}</div>`).join("") || "<div class='muted'>—</div>"}</div>
+    <h2>${esc(L().artifacts)}</h2>
+    <div>${i.artifacts.map(a => `<div>${a.exists ? `<span class="link" data-file="${esc(a.path)}">${esc(a.path)}</span>` : `${esc(a.path)} <span class="chip badge-unk">${esc(L().missing)}</span>`} <span class="muted">${esc(a.kind)} · ${esc(a.status_raw || "")}</span></div>`).join("") || "<div class='muted'>—</div>"}</div>
+    <div id="doc"></div>
+    <h2>${esc(L().events)}</h2>
+    <div class="tl">${i.events.slice(-40).map(e => `<div><small>${esc(e.at || "")}</small> ${e.by ? `<b>${esc(e.by)}</b> ` : ""}<span class="muted">${esc(e.kind)}</span> ${esc(e.text)}</div>`).join("") || "<div class='muted'>—</div>"}</div>`;
+  d.classList.add("open");
+  document.getElementById("dx").onclick = () => d.classList.remove("open");
+  d.querySelectorAll("[data-file]").forEach(el => el.onclick = async () => {
+    const r = await fetch("/api/file?path=" + encodeURIComponent(el.dataset.file));
+    const box = document.getElementById("doc");
+    box.innerHTML = `<h2>${esc(el.dataset.file)}</h2><pre class="doc">${esc(r.ok ? await r.text() : r.status + " " + await r.text())}</pre>`;
+    box.scrollIntoView({ behavior: "smooth" });
+  });
+}
+document.addEventListener("keydown", e => { if (e.key === "Escape") document.getElementById("drawer").classList.remove("open"); });
+load();
+</script>
+</body>
+</html>

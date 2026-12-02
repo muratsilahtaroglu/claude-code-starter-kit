@@ -1,0 +1,6 @@
+# Kit tool dependencies — NOT the app's runtime (base.txt) and NOT test tooling (dev.txt).
+# Used by the work board (`/keel-board`, `.claude/keel_board/`). Exact `==` pins only (rules.md §7).
+# After editing, refresh the lock:
+#   pip-compile --generate-hashes -o requirements/tools.lock requirements/tools.txt
+# Install: make tools-install
+pydantic==2.10.6

@@ -25,12 +25,12 @@ git -C /tmp/keel-latest rev-parse --short HEAD   # record for the handover line
 - **PROTECTED — never touched (project-owned):** `HANDOVER.md` · `LESSONS.md` · `TASKS.md` · `PLAN.md` ·
   `docs/handover-archive.md` · `docs/lessons-retired.md` · `docs/architecture.md` · `docs/adr/*` (except the kit-owned `0000`
   template and the folder `README.md` — those are TOOLING) · `CLAUDE.md` · `README.md` · `LICENSE` ·
-  `config/` · `requirements/*.{txt,lock}` contents · `.env.example` values · `src/` · `tests/`
+  `config/` · `requirements/*.{txt,lock}` contents (a kit file the project LACKS — `requirements/tools.{txt,lock}`, the kit tools' pins — is offered as an ADD; an existing one is never touched) · `.env.example` values · `src/` · `tests/`
   (except the kit-owned `tests/unit/test_keel_*.py` matrix — that is TOOLING, same carve-out as
   the ADR `0000` template; never put project tests in a `test_keel_*.py` file) ·
   `scratch/` · `research/` findings · `reports/` · `.claude/last-audit` · `.claude/project-owner` ·
-  `.claude/keel-caps` · `.claude/lessons-backlog` · `.claude/tasks-backlog` (project state: audit clock + governance owner +
-  tuned caps + entry-budget baseline) ·
+  `.claude/keel-caps` · `.claude/keel-board.json` · `.claude/lessons-backlog` · `.claude/tasks-backlog` (project state: audit clock + governance owner +
+  tuned caps + board config + entry-budget baseline) ·
   `.claude/agents/team-*.md` (project agent-team charters, owner-authored — the kit ships none;
   `.claude/agent-team-sessions` is git-ignored and never syncs).
 - **REVIEW — likely tailored; full diff, apply hunk-by-hunk with approval:** `rules.md` ·
@@ -45,7 +45,7 @@ git -C /tmp/keel-latest rev-parse --short HEAD   # record for the handover line
   (the index TEMPLATE inside the PROTECTED `reports/` tree: its header is kit doctrine — status
   vocabulary, index scope — while its lines are the project's; diff the header, never the lines).
 - **TOOLING — template-owned; summarize changes, one approval for the batch:** `.claude/skills/**` ·
-  `.claude/hooks/**` · `.claude/git-hooks/**` · `.claude/*.py` · `.claude/claude-launch-wrapper.sh` (kit-owned tools that sit at the `.claude/` root — team-addresses, ritual-report, the launch wrapper) · `.claude/agents/{researcher,verifier,auditor,observer,README}.md` · `.claude/rules/README.md`
+  `.claude/hooks/**` · `.claude/git-hooks/**` · `.claude/*.py` · `.claude/keel_board/**` (the work-board tool) · `.claude/claude-launch-wrapper.sh` (kit-owned tools that sit at the `.claude/` root — team-addresses, ritual-report, the launch wrapper) · `.claude/agents/{researcher,verifier,auditor,observer,README}.md` · `.claude/rules/README.md`
   (+ example) · `tests/unit/test_keel_*.py` · `docs/security.md` · `docs/steering.md` ·
   `docs/memory-files.md` · `.claude/keel-caps.example` (the key reference; the project's own
   `.claude/keel-caps` stays PROTECTED) ·

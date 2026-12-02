@@ -199,6 +199,22 @@ whose report appends `— verified ✓ (owner part: <one sentence>)`. The owner 
 then accepts (delete → HANDOVER (a); index → `closed <date> accepted`) or rejects (back to `## Now`
 with one reason line). State chain and index format: `reports/team/README.md`.
 
+### The human view — `/keel-board`
+
+TASKS and PLAN are written for agents. On a team, one item's state also lives in the lane's board,
+the reports/team index, the spec, the solution note and the lane's status file, and a closed item
+leaves TASKS. `/keel-board` folds all of them into one snapshot (`.keel/board.json`, schema
+`.claude/keel_board/models.py`) and serves a local read-only page (`make board`). The page shows:
+- the product version and its phases
+- every item, with who ASSIGNED it and who did which part (spec · implementation · review ·
+  comprehension)
+- unplanned work: a lane's `[proposal]` lines, discovered items, review findings
+
+It is refreshed ON DEMAND (the skill), never by a hook, so it costs nothing per session. It never
+writes a memory file. A value it can only guess is badged `inferred`. The one line that makes the
+assigner a recorded fact is the spec header's `**Assigned by:** <owner|orchestrator|@lane> · <date> ·
+origin: <…>` line, which the orchestrator's ASSIGN step writes (`/keel-continue`).
+
 ## `PLAN.md` — where the whole journey stands
 
 The strategic view: phases, gates, dependency graph. `TASKS.md` is the tactical board and `## Now`

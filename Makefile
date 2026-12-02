@@ -1,5 +1,5 @@
 SHELL := /bin/bash  # the test target needs bash (pipefail); assumed at /bin/bash like everywhere mainstream
-.PHONY: setup setup-dev lint test test-fast run lock audit team-clean team-status context-cost
+.PHONY: setup setup-dev tools-install lint test test-fast run lock audit team-clean team-status context-cost board board-json
 
 setup:  ## Install pinned runtime deps with hash verification
 	pip install --require-hashes -r requirements/base.lock
@@ -7,13 +7,18 @@ setup:  ## Install pinned runtime deps with hash verification
 setup-dev:  ## Install dev tooling (pytest/ruff/...) with hash verification
 	pip install --require-hashes -r requirements/dev.lock
 
-lock:  ## Refresh both lock files from the .txt files
+tools-install:  ## Install the kit tools' deps (pydantic for /keel-board) with hash verification
+	pip install --require-hashes -r requirements/tools.lock
+
+lock:  ## Refresh the lock files from the .txt files
 	pip-compile --generate-hashes -o requirements/base.lock requirements/base.txt
 	pip-compile --generate-hashes -o requirements/dev.lock requirements/dev.txt
+	pip-compile --generate-hashes -o requirements/tools.lock requirements/tools.txt
 
 audit:  ## Check locked deps for known CVEs
 	pip-audit -r requirements/base.lock
 	pip-audit -r requirements/dev.lock
+	pip-audit -r requirements/tools.lock
 
 lint:  ## Lint + format-check with ruff (config in pyproject.toml)
 	ruff check .
@@ -46,6 +51,14 @@ context-cost:  ## Where the tokens go, per agent (from session transcripts) → 
 	# Read-only over ~/.claude/projects/<this repo>/*.jsonl. Compare a change with SINCE/UNTIL dates
 	# (e.g. `make context-cost SINCE=2026-12-01`) — measure before cutting memory files (rules §10.37).
 	@python3 .claude/context-cost.py $(if $(SINCE),--since $(SINCE)) $(if $(UNTIL),--until $(UNTIL))
+
+board:  ## Work board for humans: serve the LAST snapshot at 127.0.0.1 (refresh it with /keel-board)
+	# Read-only page over .keel/board.json — version/phase, who assigned each item, who did which
+	# part, unplanned work. The snapshot changes only when /keel-board (or `make board-json`) runs.
+	@PY=.venv/bin/python; [ -x "$$PY" ] || PY=python3; "$$PY" .claude/keel_board/board.py
+
+board-json:  ## Rebuild the work-board snapshot (.keel/board.json) + print its summary
+	@PY=.venv/bin/python; [ -x "$$PY" ] || PY=python3; "$$PY" .claude/keel_board/board.py --refresh --summary
 
 run:  ## <wire up the app entrypoint>
 	@echo "TODO: configure run command"

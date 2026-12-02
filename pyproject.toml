@@ -11,6 +11,9 @@ select = ["E", "F", "I", "B", "UP", "S"]
 # S101 (assert) is fine inside tests.
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]
+# pydantic evaluates annotations at RUNTIME: typing.List/Optional keep the work board importable on
+# the Python 3.8 interpreters field machines still run (PEP 585/604 spellings would crash there).
+".claude/keel_board/models.py" = ["UP006", "UP007", "UP035", "UP045"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

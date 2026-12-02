@@ -37,6 +37,9 @@ data/
 pgdata/
 qdrant_storage/
 
+# === Derived, machine-local snapshots (rebuilt on demand — /keel-board) ===
+.keel/
+
 # === Scratch — ignore archive and outputs ===
 scratch/archive/
 scratch/**/__pycache__/
