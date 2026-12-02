@@ -45,7 +45,7 @@ git -C /tmp/keel-latest rev-parse --short HEAD   # record for the handover line
   (the index TEMPLATE inside the PROTECTED `reports/` tree: its header is kit doctrine — status
   vocabulary, index scope — while its lines are the project's; diff the header, never the lines).
 - **TOOLING — template-owned; summarize changes, one approval for the batch:** `.claude/skills/**` ·
-  `.claude/hooks/**` · `.claude/*.py` · `.claude/claude-launch-wrapper.sh` (kit-owned tools that sit at the `.claude/` root — team-addresses, ritual-report, the launch wrapper) · `.claude/agents/{researcher,verifier,auditor,observer,README}.md` · `.claude/rules/README.md`
+  `.claude/hooks/**` · `.claude/git-hooks/**` · `.claude/*.py` · `.claude/claude-launch-wrapper.sh` (kit-owned tools that sit at the `.claude/` root — team-addresses, ritual-report, the launch wrapper) · `.claude/agents/{researcher,verifier,auditor,observer,README}.md` · `.claude/rules/README.md`
   (+ example) · `tests/unit/test_keel_*.py` · `docs/security.md` · `docs/steering.md` ·
   `docs/memory-files.md` · `.claude/keel-caps.example` (the key reference; the project's own
   `.claude/keel-caps` stays PROTECTED) ·

@@ -109,6 +109,28 @@ runners, LLM judges, batch jobs) starts a FULL Claude Code session per call: Ses
 your project rules (judge-bias risk in eval pipelines). Run such calls from a neutral cwd outside the
 repo; a burst of same-minute `session-start startup` lines in the ritual-log is the telltale.
 
+## When compaction fires — the main cost lever (measure, then tune)
+Every API call re-reads the whole context from cache, so cost ≈ calls × context size. Measured on two
+field teams (`make context-cost`): mean context 254–281k per call on a 1M window, auto-compaction near
+365–384k, post-compact baseline 112–142k, memory files ~11% of the context. Shortening memory files
+moves a few percent; WHEN compaction fires moves the bulk. The knob (Claude Code docs, model-config /
+env-vars): `CLAUDE_CODE_AUTO_COMPACT_WINDOW=<tokens>` (min 100000, capped at the model window) —
+project-wide via the `env` block of `.claude/settings.json` (applied once the workspace is trusted);
+it overrides each developer's `/autocompact` / `--autocompact` choice. Settings form: top-level
+`autoCompactWindow` (all models) or `modelSettings.<model>.autoCompactWindow`. The default `auto`
+window on a 1M model is 400k (compacts near ~367k — the field's 365–384k). Avoid
+`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` on 1M models outside cloud sessions: per the docs it also makes the
+default window 1M.
+- **No kit default** — the trade-off is project-specific: a smaller window means more compactions,
+  each one a summary to write and a working set to rebuild; Keel's memory discipline is what makes
+  them cheap, and a project with weak handovers pays in re-work instead.
+- **Protocol:** record `make context-cost` (baseline), set the window on ONE lane or a few days, then
+  `make context-cost SINCE=<day>` — compare mean context, cost shares and compactions, and note any
+  quality complaint (re-reads, lost thread). Keep the change only if the cost fell and the work held.
+  Rough expectation, unmeasured: the mean sits near (baseline + window) / 2. Keep the window well
+  above the post-compact baseline (`make context-cost` prints it; 112–142k in the field) — the docs
+  warn a window too small "can refill right after each compaction".
+
 ## Copied memory roots inside the repo (token trap)
 Claude Code loads a subdirectory's `CLAUDE.md` + its `@`-imports + its `.claude/rules` the moment a
 session touches a file there. A git worktree or a `scratch/` copy INSIDE the repo is therefore an OLD
@@ -119,7 +141,14 @@ touch, ~350 loads over 322 compactions (`reports/2026-12-02-nested-memory-probe.
   safe for a worktree** (probed): in `settings.json` it is checked out into the worktree, and in
   `settings.local.json` it is still read by a session started INSIDE the worktree (Claude Code
   resolves local settings to the canonical repo root) — either way that session loses its own memory.
-  A project whose rules forbid paths outside the repo has to decide between that rule and this cost.
+  Worktrees that MUST stay inside the repo: `.claude/git-hooks/strip-worktree-memory.sh`, installed as
+  `post-checkout` + `post-merge` + `post-commit`, marks `CLAUDE.md` + `.claude/rules/*.md` skip-worktree
+  in LINKED worktrees only and deletes them from disk — commits still carry the files, `git status`
+  stays clean, the main checkout is never touched (probed: 16 git steps incl. a conflicted merge, plus
+  a Claude session that touched the worktree and loaded no copy). Cost: a session started INSIDE such
+  a worktree has no project memory — use it only where sessions always start at the main checkout.
+  It never deletes a file that differs from the index (a local edit is kept, with a warning), and in
+  a bare-repo layout every worktree is linked, so none keeps memory.
 - **Scratch copies** are stale leftovers: `/keel-tidy` them; or, if no session ever starts inside
   `scratch/`, `.claude/settings.local.json` → `"claudeMdExcludes": ["/abs/path/to/repo/scratch/**"]`
   (ABSOLUTE — relative globs never match; matched with picomatch: `*` stays in one path segment).

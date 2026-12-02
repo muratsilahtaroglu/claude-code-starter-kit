@@ -264,8 +264,9 @@ if worktrees:
           f"file there loads that worktree's CLAUDE.md + @imports (up to {big // 1024} KB ≈ {big // 4000}k tokens, an "
           f"OLD copy of the memory) on top of the real one. Fix: create worktrees OUTSIDE the repo "
           f"(git worktree add ../<repo>-wt/<id>); move an idle one with git worktree move, drop a finished one with "
-          f"git worktree remove. NOT claudeMdExcludes — any exclude blinds sessions started inside the worktree "
-          f"(docs/steering.md \"Copied memory roots\").")
+          f"git worktree remove. Must they stay inside? .claude/git-hooks/strip-worktree-memory.sh drops the copy "
+          f"at git level (only if no session ever STARTS inside a worktree). NOT claudeMdExcludes — any exclude "
+          f"blinds sessions started inside the worktree (docs/steering.md \"Copied memory roots\").")
 if scratch:
     big = max(weight(r) for r in scratch)
     wt_in_scratch = any(r.split(os.sep)[0] == "scratch" for r in worktrees)
@@ -573,17 +574,26 @@ fi
 # matched by its filename OR its `ADR-<nnnn>` number, the two forms records actually use. The
 # handover archive is excluded: it is frozen verbatim and cites everything that ever existed.
 if [ -d "$DIR/docs/adr" ]; then
-  orph=""
+  orph=""; accepted=(); gargs=()
   for f in "$DIR"/docs/adr/[0-9][0-9][0-9][0-9]-*.md; do
     [ -f "$f" ] || continue
     b=$(basename "$f"); num=${b%%-*}
     case "$num" in 0000) continue ;; esac
     grep -qiE '^\*\*Status:?\*\*:? *Accepted' "$f" 2>/dev/null || continue
-    n=$(grep -rl --include='*.md' --exclude-dir=.git --exclude-dir=node_modules \
-          -e "$b" -e "ADR-${num}" "$DIR" 2>/dev/null \
-        | grep -v "/docs/adr/" | grep -v "handover-archive.md" | grep -v "lessons-retired.md" | wc -l)
-    [ "$n" -eq 0 ] && orph="$orph ADR-${num}"
+    accepted+=("$b"); gargs+=(-e "$b" -e "ADR-${num}")
   done
+  # ONE pass over the tree for every ADR (was one full `grep -r` per ADR: 18 ADRs × a big tree measured
+  # several seconds of SessionStart on a field team). Fixed strings; `-o` keeps file:match pairs so the
+  # same exclusions apply per citing file. -a: a NUL byte made grep -o print "Binary file" and drop the match.
+  if [ "${#accepted[@]}" -gt 0 ]; then
+    cited=$(grep -raoF --include='*.md' --exclude-dir=.git --exclude-dir=node_modules "${gargs[@]}" "$DIR" 2>/dev/null \
+      | grep -v "/docs/adr/" | grep -v "handover-archive.md" | grep -v "lessons-retired.md" \
+      | sed 's/^.*\.md://' | sort -u)
+    for b in "${accepted[@]}"; do
+      num=${b%%-*}
+      printf '%s\n' "$cited" | grep -qxF -e "$b" -e "ADR-${num}" || orph="$orph ADR-${num}"
+    done
+  fi
   if [ -n "$orph" ]; then
     echo "[keel] Accepted ADR(s) cited by NOTHING outside docs/adr/:${orph} — unlinked foundation (add a pointer) or overtaken and never marked Superseded (owner flips; /keel-distill proposes, §9.33)."
   fi

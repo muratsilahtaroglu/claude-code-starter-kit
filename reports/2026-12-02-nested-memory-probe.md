@@ -79,6 +79,39 @@ model was asked to list every MARKER it could see. Both signals agreed in every 
 - **Silent:** submodules and nested clones of OTHER repos (another project's own memory), and
   deliberate per-area `<area>/CLAUDE.md` files.
 
+## 3b. Git-level fix for worktrees that must stay inside the repo
+
+A field team cannot place paths outside its repo under its own rules. That team ran this first; the kit
+then re-probed it.
+
+- **The fix:** `.claude/git-hooks/strip-worktree-memory.sh`, installed as `post-checkout`, `post-merge`
+  and `post-commit`.
+- **What it does:** in a LINKED worktree only, it marks `CLAUDE.md` and `.claude/rules/*.md` as
+  skip-worktree and deletes them from disk. A linked worktree is recognised by its absolute git-dir
+  differing from the git-common-dir.
+
+Kit probe on git 2.25 — every step passed:
+- a new worktree comes up stripped, and `LESSONS.md` is kept;
+- the main checkout is untouched, with no `S` flags in its index;
+- `status` stays clean;
+- `add -A` and `commit -a` keep `CLAUDE.md` in the commit tree;
+- a clean merge of main that changes `CLAUDE.md` is re-stripped by `post-merge`, and the merge commit
+  carries main's new file;
+- `reset --hard` and a branch checkout stay stripped;
+- `worktree remove` followed by `worktree add` comes up stripped.
+
+**Gap the kit's probe found:** a CONFLICTED merge does not run `post-merge`, so `CLAUDE.md` sits on disk
+(staged) until the resolving commit. That is why `post-commit` is part of the install: the probe shows
+it strips the file again.
+
+**Claude probe:** a session started in the main checkout read a file in a stripped worktree. It loaded
+only the root memory, and a marker in the worktree's `LESSONS.md` was NOT visible.
+
+**Cost:** a session started INSIDE a stripped worktree has no project memory. Use this only where
+sessions always start at the main checkout.
+
+Regression tests are in `tests/unit/test_keel_hooks.py`.
+
 ## 4. Not covered / open
 
 - Not probed: whether `claudeMdExcludes` also stops a nested `.claude/rules/*.md` that has `paths:`.

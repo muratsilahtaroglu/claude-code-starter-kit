@@ -1035,3 +1035,134 @@ def test_a_worktree_nested_in_a_linked_worktree_root_is_detected(tmp_path):
     git("worktree", "add", "-q", str(linked / "worktrees" / "inner"), cwd=linked)
     (linked / "worktrees" / "inner" / "CLAUDE.md").write_text("copy\n")
     assert any("worktrees/inner" in l for l in _copy_lines(linked))
+
+
+# --------------------------------------------------------------------------
+# .claude/git-hooks/strip-worktree-memory.sh — the git-level fix for worktrees that must stay inside the
+# repo (2026-12-02; first run in the field by a team whose rules forbid paths outside the repo, then
+# re-probed here). Linked worktrees lose CLAUDE.md + .claude/rules on disk; commits keep them.
+# --------------------------------------------------------------------------
+
+STRIP = REPO / ".claude" / "git-hooks" / "strip-worktree-memory.sh"
+
+
+def _strip_repo(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".claude" / "rules").mkdir(parents=True)
+    git("init", "-q", cwd=repo)
+    git("config", "user.email", "t@t", cwd=repo)
+    git("config", "user.name", "t", cwd=repo)
+    (repo / "CLAUDE.md").write_text("@LESSONS.md\n")
+    (repo / "LESSONS.md").write_text("L\n")
+    (repo / ".claude" / "rules" / "r.md").write_text("R\n")
+    (repo / "app.py").write_text("a\n")
+    git("add", "-A", cwd=repo)
+    git("commit", "-qm", "init", cwd=repo)
+    for h in ("post-checkout", "post-merge", "post-commit"):
+        shutil.copy(STRIP, repo / ".git" / "hooks" / h)
+        os.chmod(repo / ".git" / "hooks" / h, 0o755)
+    git("worktree", "add", "-q", "worktrees/w1", "-b", "w1", cwd=repo)
+    return repo, repo / "worktrees" / "w1"
+
+
+def _out(*args, cwd):
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True).stdout
+
+
+def test_strip_hook_empties_a_linked_worktree_and_never_the_main_checkout(tmp_path):
+    repo, wt = _strip_repo(tmp_path)
+    assert not (wt / "CLAUDE.md").exists() and not (wt / ".claude" / "rules" / "r.md").exists()
+    assert (wt / "LESSONS.md").exists()                       # only the memory ROOT + rules go
+    assert (repo / "CLAUDE.md").exists() and "S " not in _out("ls-files", "-v", cwd=repo)
+    assert _out("status", "--porcelain", cwd=wt) == ""
+
+
+def test_strip_hook_commits_still_carry_the_files(tmp_path):
+    repo, wt = _strip_repo(tmp_path)
+    (wt / "app.py").write_text("b\n")
+    git("add", "-A", cwd=wt)
+    git("commit", "-qm", "w", cwd=wt)
+    (wt / "app.py").write_text("c\n")
+    git("commit", "-qam", "w2", cwd=wt)
+    assert "CLAUDE.md" in _out("ls-tree", "-r", "HEAD", "--name-only", cwd=wt).split()
+
+
+def test_strip_hook_survives_a_conflicted_merge_via_post_commit(tmp_path):
+    """Found in the kit's own probe: a CONFLICTED merge skips post-merge and restores CLAUDE.md on disk;
+    the resolving commit's post-commit strips it again, and the merge carries main's new CLAUDE.md."""
+    repo, wt = _strip_repo(tmp_path)
+    main = _out("symbolic-ref", "--short", "HEAD", cwd=repo).strip()
+    (wt / "app.py").write_text("wt side\n")
+    git("commit", "-qam", "wt", cwd=wt)
+    (repo / "app.py").write_text("main side\n")
+    (repo / "CLAUDE.md").write_text("@LESSONS.md\n# v2\n")
+    git("commit", "-qam", "main", cwd=repo)
+    subprocess.run(["git", "-C", str(wt), "merge", "--no-edit", main], capture_output=True)
+    git("checkout", "--theirs", "app.py", cwd=wt)
+    git("add", "app.py", cwd=wt)
+    git("commit", "-q", "--no-edit", cwd=wt)
+    assert not (wt / "CLAUDE.md").exists()
+    assert "# v2" in _out("show", "HEAD:CLAUDE.md", cwd=wt)
+    assert _out("status", "--porcelain", cwd=wt) == ""
+
+
+def test_strip_hook_never_deletes_a_local_edit(tmp_path):
+    """Review 2026-12-02: `rm -f` after skip-worktree destroyed an uncommitted CLAUDE.md edit — unrecoverable."""
+    repo, wt = _strip_repo(tmp_path)
+    git("update-index", "--no-skip-worktree", "CLAUDE.md", cwd=wt)
+    git("checkout", "--", "CLAUDE.md", cwd=wt)
+    (wt / "CLAUDE.md").write_text("@LESSONS.md\nPRECIOUS\n")       # a worktree that predates the hook
+    subprocess.run(["git", "-C", str(wt), "checkout", "-q", "-b", "w1b"], capture_output=True)
+    assert "PRECIOUS" in (wt / "CLAUDE.md").read_text()
+
+
+def test_strip_hook_makes_a_recreated_file_visible_instead_of_deleting_it(tmp_path):
+    repo, wt = _strip_repo(tmp_path)
+    (wt / "CLAUDE.md").write_text("NEW\n")                             # e.g. /init inside the worktree
+    (wt / "app.py").write_text("b\n")
+    git("commit", "-qam", "w", cwd=wt)                                  # post-commit runs
+    assert (wt / "CLAUDE.md").read_text() == "NEW\n"
+    assert "CLAUDE.md" in _out("status", "--porcelain", cwd=wt)        # no longer hidden by the flag
+
+
+def test_strip_hook_run_from_a_subdirectory_never_touches_the_main_checkout(tmp_path):
+    """Review 2026-12-02: --git-common-dir is relative to the CURRENT dir; joining it to $top made the
+    main checkout look linked and stripped it."""
+    repo, _ = _strip_repo(tmp_path)
+    (repo / "sub").mkdir()
+    subprocess.run(["bash", str(STRIP)], cwd=repo / "sub", capture_output=True)
+    assert (repo / "CLAUDE.md").exists() and "S " not in _out("ls-files", "-v", cwd=repo)
+
+
+def test_strip_hook_handles_non_ascii_rule_names(tmp_path):
+    repo, wt = _strip_repo(tmp_path)
+    (repo / ".claude" / "rules" / "kural-ş.md").write_text("K\n")
+    git("add", "-A", cwd=repo)
+    git("commit", "-qm", "rule", cwd=repo)
+    git("worktree", "add", "-q", "worktrees/w2", "-b", "w2", cwd=repo)
+    assert not (repo / "worktrees" / "w2" / ".claude" / "rules" / "kural-ş.md").exists()
+
+
+def test_adr_citation_in_a_file_with_a_nul_byte_still_counts(tmp_path):
+    """Review 2026-12-02: grep -o printed "Binary file … matches" for a NUL-bearing .md and lost the cite."""
+    proj = tmp_path / "proj"
+    (proj / "docs" / "adr").mkdir(parents=True)
+    (proj / "docs" / "adr" / "0001-db.md").write_text("# ADR\n**Status:** Accepted\n")
+    (proj / "notes.md").write_bytes(b"see ADR-0001\x00 here\n")
+    _, out = run_hook("session-start-reground.sh", {"source": "startup"}, proj)
+    assert "cited by NOTHING" not in out
+
+
+def test_strip_hook_opt_out_restores_one_worktree_and_keeps_it(tmp_path):
+    """Review 2026-12-02: the documented undo was re-stripped at once by post-checkout; the per-worktree
+    marker in the worktree's git dir is the working opt-out, and it survives later commits."""
+    repo, wt = _strip_repo(tmp_path)
+    gd = _out("rev-parse", "--absolute-git-dir", cwd=wt).strip()
+    Path(gd, "keel-keep-memory").touch()
+    files = _out("ls-files", "--", "CLAUDE.md", ".claude/rules/*.md", cwd=wt).split()
+    git("update-index", "--no-skip-worktree", "--", *files, cwd=wt)
+    git("checkout", "--", "CLAUDE.md", ".claude/rules", cwd=wt)
+    (wt / "app.py").write_text("b\n")
+    git("commit", "-qam", "w", cwd=wt)
+    assert (wt / "CLAUDE.md").exists() and (wt / ".claude" / "rules" / "r.md").exists()
+    assert (repo / "worktrees").exists() and not (repo / "worktrees" / "w1" / ".git").is_dir()
