@@ -251,7 +251,7 @@
     SessionStart hook warns on overflow). A new rule must earn its slot — merge it into an existing
     rule, retire one, or promote the behavior to a hook/permission (enforced beats written); a
     constitution too long to hold in attention is decoration. **Measure, do not quote:** the stock
-    TEMPLATE is what `wc -l rules.md` says on a fresh clone (~391 at v0.8.38), so your project's own
+    TEMPLATE is what `wc -l rules.md` says on a fresh clone (~393 at v0.8.39), so your project's own
     rules get the REMAINDER — check it before adding, and if the remainder is too thin the answer is
     to retire template text or raise `RULES` in `.claude/keel-caps`, not to squeeze. A hard-coded
     pair here rots: the previous "~290 / ~110" was written once and was 50 lines stale within a
