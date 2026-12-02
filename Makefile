@@ -1,5 +1,5 @@
 SHELL := /bin/bash  # the test target needs bash (pipefail); assumed at /bin/bash like everywhere mainstream
-.PHONY: setup setup-dev lint test test-fast run lock audit team-clean team-status
+.PHONY: setup setup-dev lint test test-fast run lock audit team-clean team-status context-cost
 
 setup:  ## Install pinned runtime deps with hash verification
 	pip install --require-hashes -r requirements/base.lock
@@ -41,6 +41,11 @@ team-status:  ## Agent team: what is each lane doing RIGHT NOW (each lane's one-
 	# The board shows open vs delivered; "being worked on" has no state there. Each worker writes ONE
 	# line to its own `reports/team/<name>/status` (single writer — §10.42), this prints them all.
 	@for f in reports/team/*/status; do [ -f "$$f" ] && printf '%-18s %s\n' "$$(basename "$$(dirname "$$f")")" "$$(head -1 "$$f")"; done; true
+
+context-cost:  ## Where the tokens go, per agent (from session transcripts) → reports/context-cost-<date>.md
+	# Read-only over ~/.claude/projects/<this repo>/*.jsonl. Compare a change with SINCE/UNTIL dates
+	# (e.g. `make context-cost SINCE=2026-12-01`) — measure before cutting memory files (rules §10.37).
+	@python3 .claude/context-cost.py $(if $(SINCE),--since $(SINCE)) $(if $(UNTIL),--until $(UNTIL))
 
 run:  ## <wire up the app entrypoint>
 	@echo "TODO: configure run command"

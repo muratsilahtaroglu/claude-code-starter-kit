@@ -69,7 +69,12 @@ started in that repo. (Docs: "Project allow rules and workspace trust".)
   via `UserPromptSubmit` — first token only, prose never logged), compact boundary
   (manual/auto), session start and hook BLOCK is appended to `.claude/ritual-log` (git-ignored,
   self-trimmed). **`/keel-stats`** renders it into `reports/ritual-stats.md` — PLAN.md-style
-  colored Mermaid interval boxes + a counts table.
+  colored Mermaid interval boxes + a counts table. **`make context-cost`** (`.claude/context-cost.py`)
+  answers the cost question from the session transcripts — per agent: calls, context re-read per
+  call (mean/p90), the post-compact baseline, the measured always-loaded memory and its share,
+  price-weighted cost shares, and how much context sits above a window cap. Measure BEFORE cutting
+  memory files: on two field teams memory was ~11% of the per-call context and the working context
+  (250-280k mean on a 1M window) carried the cost; `SINCE=`/`UNTIL=` dates compare a change.
 - **File-local constraints** → optional `.claude/rules/` (see the example there).
 - **Task-scoped lessons (three tiers)** → `LESSONS.md` keeps only the ALWAYS-relevant core plus an
   `## Index` router (one line per graduated cluster: what → where → when it loads); file-scoped

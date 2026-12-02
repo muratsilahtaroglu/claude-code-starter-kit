@@ -22,6 +22,16 @@ silent event kind as an INSTRUMENT gap). Origin: a false "hooks are double-firin
 ran at every session start for two days, caused by test runs writing into the live telemetry
 (`reports/2026-08-19-observability-audit.md`). KIT-OWNED — `/keel-update` replaces `test_keel_*.py`.
 
+`test_keel_context_cost.py` — the token-cost instrument `make context-cost` (16 cases: duplicate
+per-content-block lines count once · baseline = first call after start or compaction · per-agent
+attribution via the identity map · 1-hour cache writes priced above 5-minute ones · date window ·
+memory measured from the transcript, disk fallback labelled · an empty window is an instrument
+question · CLI + date validation · transcript-folder slug · the review's regressions: a window starting
+mid-session, a `changed` instructions DELTA, a replayed compact boundary, sub-agent runs, `<synthetic>`
+lines, first-line identity, workflow sub-agents + a sub-agent-only window). Origin: the 2026-12-02 measurement that
+memory files were ~11% of per-call context on two field teams — a decision that size needs a pinned
+instrument. KIT-OWNED.
+
 `test_keel_star_topology.py` — the star wall for agent teams (14 cases: worker→worker blocked
 incl. the `[ref]` disambiguator · worker→orchestrator and every off-roster target allowed · solo
 projects untouched · fails open · the block is logged with @attribution). Origin: the message-driven

@@ -24,6 +24,9 @@ token only, user prose never logged), compact boundary, session start and hook B
    `make test` log · `## Review` depth and oldest date. These are derived from git + the tree by
    the same script (never typed by hand); a project that never counted them tends to be surprised
    (field: 70% process-only commits, reports 3.8x the product, ~234 KB per session).
-4. Scope honesty: the log is machine-local and trimmed to ~1000 lines — long-horizon history
+4. Token COST is a separate instrument: `make context-cost` → `reports/context-cost-<date>.md`
+   (per agent, from the session transcripts). Point the user there when the question is "where do
+   the tokens go" rather than "what ran".
+5. Scope honesty: the log is machine-local and trimmed to ~1000 lines — long-horizon history
    lives in git/HANDOVER, not here. Do not commit the report unless the user asks (it is a
    regenerable artifact; the compact-gate ignores it either way).
