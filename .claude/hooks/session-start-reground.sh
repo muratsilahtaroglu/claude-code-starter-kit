@@ -150,6 +150,134 @@ if [ -f "$DIR/rules.md" ]; then
   fi
 fi
 
+# Copied memory roots INSIDE the repo (git worktrees of THIS repo · scratch copies). Claude Code loads a
+# subdirectory's CLAUDE.md + its @imports + its .claude/rules the moment a session touches a file there —
+# an OLD copy of the whole memory, every time. Measured on a field team: ~50k tokens per touch, ~350 loads
+# over 322 compactions (reports/2026-12-02-nested-memory-probe.md).
+# NO claudeMdExcludes fixes a WORKTREE copy (probed, both ways): in settings.json it is checked out into the
+# worktree; in settings.local.json it is STILL read by a session started inside the worktree (Claude Code
+# resolves local settings to the canonical repo root) — either way that session loses its own memory. The
+# only safe fix is structural: worktrees OUTSIDE the repo. Scratch copies are stale leftovers: tidy them, or
+# exclude scratch/ locally when no session ever starts in there. Submodules / nested clones of OTHER repos
+# outside scratch/, and deliberate per-area <area>/CLAUDE.md files, are not copies and stay silent. Detection only.
+copies_msg=$(python3 - "$DIR" <<'COPYPY' 2>/dev/null || true
+import json, os, re, sys
+root = os.path.realpath(sys.argv[1])
+PRUNE = {".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", "dist", "build"}
+
+
+def glob_re(p):
+    """Claude Code matches claudeMdExcludes with picomatch: `*` stays inside one path segment, `**` crosses."""
+    out, i = "", 0
+    while i < len(p):
+        seg_start = i == 0 or p[i - 1] == "/"
+        if p.startswith("**/", i) and seg_start:
+            out, i = out + "(?:.*/)?", i + 3
+        elif p.startswith("**", i) and seg_start and i + 2 == len(p):
+            out, i = out + ".*", i + 2
+        elif p.startswith("**", i):
+            out, i = out + "[^/]*", i + 2
+        elif p[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        elif p[i] == "?":
+            out, i = out + "[^/]", i + 1
+        else:
+            out, i = out + re.escape(p[i]), i + 1
+    return re.compile(out + r"\Z")
+
+
+pats = []
+for name in ("settings.local.json", "settings.json"):
+    try:
+        v = json.load(open(os.path.join(root, ".claude", name))).get("claudeMdExcludes")
+        pats += [glob_re(x) for x in (v if isinstance(v, list) else []) if isinstance(x, str)]
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+try:
+    import subprocess
+    r = subprocess.run(["git", "-C", root, "rev-parse", "--git-common-dir"], capture_output=True,
+                       text=True, timeout=5)
+    common = r.stdout.strip() if r.returncode == 0 else ""
+    common = os.path.realpath(os.path.join(root, common)) if common else os.path.join(root, ".git")
+except (OSError, subprocess.SubprocessError):
+    common = os.path.join(root, ".git")
+REGISTRY = os.path.join(common, "worktrees") + os.sep
+
+
+def own_worktree(d):
+    """True when d is a `git worktree` of THIS repo: a .git FILE pointing into the common dir's worktrees/."""
+    try:
+        line = open(os.path.join(d, ".git"), encoding="utf-8").readline()
+    except OSError:
+        return False
+    m = re.match(r"gitdir:\s*(.+)", line.strip())
+    if not m:
+        return False
+    target = os.path.realpath(os.path.join(d, m.group(1)))
+    return target.startswith(REGISTRY)
+
+
+worktrees, scratch = [], []
+for d, dirs, files in os.walk(root):
+    rel = os.path.relpath(d, root)
+    depth = 0 if rel == "." else rel.count(os.sep) + 1
+    has_git = ".git" in files or ".git" in dirs
+    dirs[:] = sorted(x for x in dirs if x not in PRUNE) if depth < 6 else []
+    if rel == ".":
+        continue
+    if has_git:
+        dirs[:] = []  # a worktree / submodule / nested clone: judge its root, never walk the checkout
+        if "CLAUDE.md" in files and own_worktree(d):
+            worktrees.append(rel)
+            continue
+        if not ("CLAUDE.md" in files and rel.split(os.sep)[0] == "scratch"):
+            continue  # outside scratch/, a submodule / clone is another project's own memory
+        # under scratch/ a clone is a throwaway copy like any other — fall through to the scratch test
+    if "CLAUDE.md" in files and rel.split(os.sep)[0] == "scratch":
+        dirs[:] = []
+        if not any(p.match(os.path.join(d, "CLAUDE.md")) for p in pats):
+            scratch.append(rel)
+
+
+def weight(rel):
+    d = os.path.join(root, rel)
+    try:
+        size = os.path.getsize(os.path.join(d, "CLAUDE.md"))
+        for line in open(os.path.join(d, "CLAUDE.md"), encoding="utf-8", errors="replace"):
+            m = re.match(r"^@(\S+)\s*$", line)
+            if m and os.path.isfile(os.path.join(d, m.group(1))):
+                size += os.path.getsize(os.path.join(d, m.group(1)))
+        return size
+    except OSError:
+        return 0
+
+
+def names(xs):
+    return ", ".join(xs[:4]) + (f" +{len(xs) - 4} more" if len(xs) > 4 else "")
+
+
+if worktrees:
+    big = max(weight(r) for r in worktrees)
+    print(f"[keel] {len(worktrees)} git worktree(s) INSIDE the repo ({names(worktrees)}) — a session that touches a "
+          f"file there loads that worktree's CLAUDE.md + @imports (up to {big // 1024} KB ≈ {big // 4000}k tokens, an "
+          f"OLD copy of the memory) on top of the real one. Fix: create worktrees OUTSIDE the repo "
+          f"(git worktree add ../<repo>-wt/<id>); move an idle one with git worktree move, drop a finished one with "
+          f"git worktree remove. NOT claudeMdExcludes — any exclude blinds sessions started inside the worktree "
+          f"(docs/steering.md \"Copied memory roots\").")
+if scratch:
+    big = max(weight(r) for r in scratch)
+    wt_in_scratch = any(r.split(os.sep)[0] == "scratch" for r in worktrees)
+    alt = ("" if wt_in_scratch else
+           f", or — if no session ever starts inside scratch/ — .claude/settings.local.json \"claudeMdExcludes\": "
+           f"{json.dumps([os.path.join(root, 'scratch', '**')])} (absolute path; relative globs never match)")
+    print(f"[keel] {len(scratch)} scratch cop(ies) of the memory ({names(scratch)}; up to {big // 1024} KB with "
+          f"@imports) load whenever a session touches a file there. Fix: /keel-tidy them (archive or delete){alt}.")
+COPYPY
+)
+[ -n "$copies_msg" ] && echo "$copies_msg"
+
 # Block-count check: >3 SESSION blocks in HANDOVER.md → rotation due.
 # Count only dated block headings (### YYYY-MM-DD ...) — other ### headings (e.g. the area-handover
 # index) and the unfilled <YYYY-MM-DD> placeholder must not inflate the count.

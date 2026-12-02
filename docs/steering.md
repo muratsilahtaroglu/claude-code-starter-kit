@@ -109,6 +109,23 @@ runners, LLM judges, batch jobs) starts a FULL Claude Code session per call: Ses
 your project rules (judge-bias risk in eval pipelines). Run such calls from a neutral cwd outside the
 repo; a burst of same-minute `session-start startup` lines in the ritual-log is the telltale.
 
+## Copied memory roots inside the repo (token trap)
+Claude Code loads a subdirectory's `CLAUDE.md` + its `@`-imports + its `.claude/rules` the moment a
+session touches a file there. A git worktree or a `scratch/` copy INSIDE the repo is therefore an OLD
+copy of the whole memory loaded on top of the real one — measured on a field team at ~50k tokens per
+touch, ~350 loads over 322 compactions (`reports/2026-12-02-nested-memory-probe.md`).
+- **Worktrees: structural fix only** — create them OUTSIDE the repo (`git worktree add ../<repo>-wt/<id>`),
+  `git worktree move` an idle one, `git worktree remove` a finished one. **No `claudeMdExcludes` is
+  safe for a worktree** (probed): in `settings.json` it is checked out into the worktree, and in
+  `settings.local.json` it is still read by a session started INSIDE the worktree (Claude Code
+  resolves local settings to the canonical repo root) — either way that session loses its own memory.
+  A project whose rules forbid paths outside the repo has to decide between that rule and this cost.
+- **Scratch copies** are stale leftovers: `/keel-tidy` them; or, if no session ever starts inside
+  `scratch/`, `.claude/settings.local.json` → `"claudeMdExcludes": ["/abs/path/to/repo/scratch/**"]`
+  (ABSOLUTE — relative globs never match; matched with picomatch: `*` stays in one path segment).
+- The SessionStart hook names both kinds with the fix; submodules, nested clones of other repos and
+  deliberate per-area `<area>/CLAUDE.md` files are not copies and stay silent.
+
 ## MCP (external tool servers)
 The kit ships **no MCP servers** — the discipline layer needs none (files + bash + hooks cover it).
 MCP itself is often essential (semantic search, vLLM endpoints, DB bridges…); what Keel standardizes

@@ -903,3 +903,135 @@ def test_an_agent_name_is_matched_literally_not_as_a_regex(tmp_path):
     (p / ".claude" / "ritual-log").write_text(stamp + " compact auto STALE-DISK @wx1: tree dirty\n")
     _, out = run_hook("session-start-reground.sh", {"source": "compact", "session_id": "sid-w"}, p)
     assert "STALE-DISK debt" not in out
+
+
+# --------------------------------------------------------------------------
+# Copied memory roots inside the repo (2026-12-02). Claude Code loads a subdirectory's CLAUDE.md +
+# @imports + .claude/rules when a session touches a file there; a worktree or scratch copy inside the
+# repo therefore re-loads an OLD copy of the whole memory (~50k tokens per touch on a field team).
+# Probe evidence: reports/2026-12-02-nested-memory-probe.md.
+# --------------------------------------------------------------------------
+
+def _copies_world(tmp_path):
+    proj = tmp_path / "proj"
+    (proj / ".claude").mkdir(parents=True)
+    (proj / ".git" / "worktrees" / "me1").mkdir(parents=True)   # the main repo's worktree registry
+    (proj / "CLAUDE.md").write_text("@LESSONS.md\n")
+    (proj / "LESSONS.md").write_text("root\n")
+    wt = proj / "worktrees" / "me1"
+    wt.mkdir(parents=True)
+    (wt / ".git").write_text(f"gitdir: {proj}/.git/worktrees/me1\n")   # what `git worktree add` leaves
+    (wt / "CLAUDE.md").write_text("@LESSONS.md\n")
+    (wt / "LESSONS.md").write_text("x" * 8000)
+    (wt / "deep" / "a").mkdir(parents=True)
+    (wt / "deep" / "a" / "CLAUDE.md").write_text("inside the checkout — never walked\n")
+    sc = proj / "scratch" / "probe" / "base"
+    sc.mkdir(parents=True)
+    (sc / "CLAUDE.md").write_text("scratch copy\n")
+    return proj
+
+
+def _copy_lines(proj):
+    _, out = run_hook("session-start-reground.sh", {"source": "startup"}, proj)
+    return [l for l in out.splitlines() if "INSIDE the repo" in l or "scratch cop" in l]
+
+
+def test_a_worktree_copy_is_named_with_the_structural_fix_never_an_exclude(tmp_path):
+    """Probed 2026-12-02: ANY claudeMdExcludes for a worktree (settings.json OR settings.local.json) blinds a
+    session started inside that worktree — Claude Code resolves local settings to the canonical repo root."""
+    lines = _copy_lines(_copies_world(tmp_path))
+    wt = next(l for l in lines if "worktree(s) INSIDE" in l)
+    assert "1 git worktree(s)" in wt and "worktrees/me1" in wt and "OUTSIDE the repo" in wt
+    assert "claudeMdExcludes\":" not in wt and "NOT claudeMdExcludes" in wt
+
+
+def test_a_scratch_copy_gets_tidy_or_a_local_absolute_exclude(tmp_path):
+    proj = _copies_world(tmp_path)
+    sc = next(l for l in _copy_lines(proj) if "scratch cop" in l)
+    assert "scratch/probe/base" in sc and "/keel-tidy" in sc
+    assert f'"{os.path.realpath(proj)}/scratch/**"' in sc
+
+
+def test_a_top_level_copy_never_gets_a_pattern_covering_the_root(tmp_path):
+    """Review 2026-12-02: dirname('vendor') == '' turned the suggestion into '<root>/**' — the real memory."""
+    proj = _copies_world(tmp_path)
+    (proj / ".git" / "worktrees" / "top").mkdir()
+    (proj / "top").mkdir()
+    (proj / "top" / ".git").write_text(f"gitdir: {proj}/.git/worktrees/top\n")
+    (proj / "top" / "CLAUDE.md").write_text("copy\n")
+    out = "\n".join(_copy_lines(proj))
+    assert f'"{os.path.realpath(proj)}/**"' not in out and "2 git worktree(s)" in out
+
+
+def test_submodules_nested_clones_and_area_files_are_not_copies(tmp_path):
+    proj = tmp_path / "proj"
+    (proj / ".claude").mkdir(parents=True)
+    (proj / ".git" / "modules" / "sub").mkdir(parents=True)
+    (proj / "CLAUDE.md").write_text("root\n")
+    (proj / "libs" / "sub").mkdir(parents=True)
+    (proj / "libs" / "sub" / ".git").write_text(f"gitdir: {proj}/.git/modules/sub\n")   # a submodule
+    (proj / "libs" / "sub" / "CLAUDE.md").write_text("another project's own memory\n")
+    (proj / "vendor" / "other" / ".git").mkdir(parents=True)                               # a nested clone
+    (proj / "vendor" / "other" / "CLAUDE.md").write_text("other repo\n")
+    (proj / "backend").mkdir()
+    (proj / "backend" / "CLAUDE.md").write_text("@HANDOVER.md\n")                         # per-area handover
+    assert _copy_lines(proj) == []
+
+
+@pytest.mark.parametrize("pattern,silenced", [
+    ("{root}/scratch/**", True),
+    ("**/scratch/**", True),
+    ("{root}/scratch/*", False),            # picomatch: `*` stays in one segment — fnmatch said True
+    ("{root}/*/CLAUDE.md", False),
+    ("scratch/**", False),                   # relative globs never match (probed)
+    ("{root}/scratch**", False),             # `**` inside a segment is a plain `*` in picomatch
+])
+def test_the_covered_check_uses_claude_codes_glob_semantics(tmp_path, pattern, silenced):
+    proj = _copies_world(tmp_path)
+    pat = pattern.format(root=os.path.realpath(proj))
+    (proj / ".claude" / "settings.local.json").write_text(json.dumps({"claudeMdExcludes": [pat, None, 7]}))
+    has = any("scratch cop" in l for l in _copy_lines(proj))
+    assert has is (not silenced)
+
+
+def test_a_clone_under_scratch_is_one_copy_and_is_never_walked(tmp_path):
+    """Re-review N1: `.git` was pruned from dirs BEFORE the nested-repo test, so clones were walked and
+    their inner CLAUDE.md files counted. Under scratch/ the clone ROOT is a throwaway memory copy (field:
+    21 scratch clones of the project, 120 KB LESSONS each); its inside is the same copy, not another."""
+    proj = tmp_path / "proj"
+    (proj / ".claude").mkdir(parents=True)
+    (proj / "CLAUDE.md").write_text("root\n")
+    clone = proj / "scratch" / "clone2"
+    (clone / ".git").mkdir(parents=True)
+    (clone / "CLAUDE.md").write_text("another repo\n")
+    (clone / "sub" / "x").mkdir(parents=True)
+    (clone / "sub" / "x" / "CLAUDE.md").write_text("inside the clone\n")
+    sc = _copy_lines(proj)
+    assert len(sc) == 1 and "1 scratch cop" in sc[0] and "scratch/clone2" in sc[0] and "sub/x" not in sc[0]
+
+
+def test_a_worktree_under_scratch_withdraws_the_scratch_exclude(tmp_path):
+    """Re-review N3: `<root>/scratch/**` would also cover — and blind — a worktree living under scratch/."""
+    proj = _copies_world(tmp_path)
+    (proj / ".git" / "worktrees" / "wt").mkdir()
+    (proj / "scratch" / "wt").mkdir()
+    (proj / "scratch" / "wt" / ".git").write_text(f"gitdir: {proj}/.git/worktrees/wt\n")
+    (proj / "scratch" / "wt" / "CLAUDE.md").write_text("copy\n")
+    sc = next(l for l in _copy_lines(proj) if "scratch cop" in l)
+    assert "/keel-tidy" in sc and "claudeMdExcludes" not in sc
+
+
+def test_a_worktree_nested_in_a_linked_worktree_root_is_detected(tmp_path):
+    """Re-review N2: when the project root is itself a linked worktree, nested worktrees register in the
+    COMMON git dir, not <root>/.git/worktrees/."""
+    main = tmp_path / "main"
+    main.mkdir()
+    git("init", "-q", cwd=main)
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i", cwd=main)
+    git("worktree", "add", "-q", str(tmp_path / "linked"), cwd=main)
+    linked = tmp_path / "linked"
+    (linked / ".claude").mkdir()
+    (linked / "CLAUDE.md").write_text("root\n")
+    git("worktree", "add", "-q", str(linked / "worktrees" / "inner"), cwd=linked)
+    (linked / "worktrees" / "inner" / "CLAUDE.md").write_text("copy\n")
+    assert any("worktrees/inner" in l for l in _copy_lines(linked))

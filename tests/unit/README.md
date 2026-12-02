@@ -3,7 +3,7 @@
 <!-- `test_<name>.py` — what it guards + origin (phase/bug). Example:
 `test_scoring.py` — scoring edge cases: 0-price, missing fields (phase 2; the silent-NaN bug). -->
 
-`test_keel_hooks.py` — the kit's own hook regression matrix (174 cases: block-dangerous ·
+`test_keel_hooks.py` — the kit's own hook regression matrix (188 cases: block-dangerous ·
 owner-guard · reground TASKS parsing + repo invariants · the workspace-trust check that names
 allow rules withheld until the trust dialog is accepted, silent when trusted, when there are no
 allow rules, or when the config is unreadable · the review-DECAY check: an old delivery is named
@@ -11,7 +11,12 @@ with its age, a fresh one is silent, the threshold is keel-caps-tunable, uncommi
 age yet · the retirement-candidate signal names the oldest unpromoted LESSONS entries only near the cap
 · the ADR orphan check names an uncited Accepted decision, spares a cited or merely Proposed one and
 the template's status alternation · the audit clock's marker parser: prose after the sha never
-contributes hex, an unreadable marker says so instead of counting all history, a missing one does not). Origin: three security bypasses shipped
+contributes hex, an unreadable marker says so instead of counting all history, a missing one does not;
+the audit threshold is AUDIT_COMMITS-tunable · copied memory roots: a worktree of THIS repo gets the
+structural fix and never an exclude (any exclude blinds sessions inside it — probed), a scratch copy gets
+tidy-or-local-exclude, no suggestion ever covers the root, submodules / nested clones / `<area>/CLAUDE.md`
+stay silent (the walk stops at any nested `.git`; under scratch/ a clone root is one copy), a worktree under scratch/ withdraws the scratch exclude,
+worktrees are found via the COMMON git dir, the covered check uses picomatch semantics). Origin: three security bypasses shipped
 while eleven commit messages claimed a verified matrix — every one had been run in a session and
 thrown away (`reports/2026-08-18-hook-audit.md`). KIT-OWNED: `/keel-update` replaces
 `test_keel_*.py`, so never put your project's tests in that name.
