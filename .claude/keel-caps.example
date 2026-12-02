@@ -20,6 +20,11 @@
 # AUDIT_COMMITS=25        # commits since .claude/last-audit before SessionStart nudges /keel-audit
 #                         # (busy agent-team repos: 150–200 — the audit is an expensive sub-agent run)
 #
+# --- agent teams ---
+# AGENT_MEMORY=8000       # BYTES of reports/team/<agent>/memory.md the agent-memory hook injects
+#                         # (≈ chars in English; the whole output is kept under Claude Code's 10k hook cap;
+#                         # 0 = load no per-agent memory)
+#
 # --- size caps in KB (a line cap is blind to line length). A raised line cap scales its KB default
 # --- in proportion (LESSONS=500 → LESSONS_KB 80) unless the KB key is set explicitly ---
 # HANDOVER_KB=24

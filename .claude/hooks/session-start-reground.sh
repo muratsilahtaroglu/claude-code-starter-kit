@@ -41,7 +41,7 @@ esac
 cap_H=150; cap_L=250; cap_T=100; cap_R=400; cap_B=3; cap_RD=3; cap_AU=25
 kb_H=24; kb_L=40; kb_T=16; kb_R=48; kb_C=16; kb_ALL=120
 if [ -f "$DIR/.claude/keel-caps" ]; then
-  while IFS='=' read -r k v; do
+  while IFS='=' read -r k v || [ -n "$k" ]; do   # `|| [ -n ]`: a last line without a newline still counts
     # Strip an inline "# comment" BEFORE keeping digits: `HANDOVER_KB=10  # lowered 2026-09-25` read
     # as 1020260925 (found in review — the Python readers split on '#', this reader did not).
     v="${v%%#*}"

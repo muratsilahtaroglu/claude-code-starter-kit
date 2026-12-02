@@ -239,7 +239,8 @@ def _msg(bad, cap, name, prof, char_cap=None):
 
 
 KNOWN_CAP_KEYS = {"HANDOVER", "LESSONS", "TASKS", "RULES", "HANDOVER_BLOCKS", "REVIEW_DAYS",
-                  "LESSONS_ENTRY", "TASKS_ENTRY", "TASKS_ENTRY_CHARS", "CONTEXT_KB", "AUDIT_COMMITS"}
+                  "LESSONS_ENTRY", "TASKS_ENTRY", "TASKS_ENTRY_CHARS", "CONTEXT_KB", "AUDIT_COMMITS",
+                  "AGENT_MEMORY"}
 for _k in LINE_CAPS.values():
     KNOWN_CAP_KEYS |= {_k + "_KB", _k + "_LINE_CHARS", _k + "_LINE_TOKENS"}
 
@@ -359,7 +360,57 @@ def hook():
         rc = _entry_gate(root, fp, prof, before, after)
         if rc:
             return rc
+    if name == "LESSONS.md" and at_root:
+        rc = _scope_gate(root, before, after)
+        if rc:
+            return rc
     return _line_gate(root, name, at_root, before, after)
+
+
+# Scope tags (reports/2026-12-02-adr-lane-scoped-memory.md): on an AGENT TEAM every NEW LESSONS
+# entry says who needs it — [all] stays in the always-loaded core; [orch] / [lane:<agent>] are
+# staged here until /keel-distill moves them to reports/team/<agent>/memory.md, which only that
+# agent loads (agent-memory.sh). Solo projects (no team charters) are untouched; an old entry is
+# grandfathered until its FIRST line is edited — entries are matched by that line, so rewording it
+# reads as a new entry and needs the tag (adding it is the one-word fix the message names).
+SCOPE_RE = re.compile(r"\[(all|orch|lane:([A-Za-z0-9_.-]+))\]")
+
+
+def _team_agents(root):
+    d = os.path.join(root, ".claude", "agents")
+    try:
+        return {f[5:-3] for f in os.listdir(d) if f.startswith("team-") and f.endswith(".md")}
+    except OSError:
+        return set()
+
+
+def _scope_gate(root, before, after):
+    agents = _team_agents(root)
+    if not agents:
+        return 0
+    prof = PROFILES["LESSONS.md"]
+    old = {head for head, _, _ in entries(before, prof)}
+    bad = []
+    for head, _, _ in entries(after, prof):
+        if head in old:
+            continue
+        m = SCOPE_RE.search(head)
+        if m is None:
+            bad.append((head[:100], "no scope tag"))
+        elif m.group(2) and m.group(2) not in agents:
+            bad.append((head[:100], "[lane:%s] names no agent (.claude/agents/team-%s.md)"
+                        % (m.group(2), m.group(2))))
+    if not bad:
+        return 0
+    sys.stderr.write(
+        "LESSONS scope tag REQUIRED on an agent team — for a NEW entry, or an old one whose FIRST line\n"
+        "you reworded (old entries are grandfathered only until their first line is touched):\n%s\n"
+        "Add ONE of [all] (every agent needs it — the default when in doubt) · [orch] (only the\n"
+        "orchestrator's duties: rituals, git, routing, curation) · [lane:<agent>] (one lane's work)\n"
+        "on the entry's first line, e.g. `- 2026-12-02 [rule] [all] — ...`. /keel-distill moves\n"
+        "[orch] / [lane:x] entries into reports/team/<agent>/memory.md, which only that agent loads.\n"
+        % "\n".join("  %s — %s" % (why, h) for h, why in bad))
+    return 2
 
 
 def _line_gate(root, name, at_root, before, after):

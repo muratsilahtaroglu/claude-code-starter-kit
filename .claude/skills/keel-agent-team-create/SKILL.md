@@ -130,6 +130,11 @@ index lines appended/flipped · requests answered.
 - TASKS `## Now`: a `### <name>` lane heading per worker (the orchestrator holds no items).
 - `reports/team/<name>/` folder per agent + its `##` section in the `reports/team/README.md` index
   + a seeded `board.md` per worker with the three sections (lane mirror · findings inbox · requests).
+- `reports/team/<name>/memory.md` per agent, the orchestrator included. It is EMPTY at creation. The
+  agent-memory SessionStart hook injects it into that agent alone, after every compaction too: `[orch]`
+  lessons for the orchestrator, `[lane:<name>]` lessons for a worker. Only the orchestrator writes it
+  (§10.42); its size cap is `AGENT_MEMORY` (bytes). New LESSONS entries on a team carry a scope tag
+  (`[all]` · `[orch]` · `[lane:<name>]`) — the entry-budget hook requires it.
 - `.gitignore`: ensure `.claude/agent-team-sessions` is listed (machine-local session→agent map).
 - `docs/architecture.md` (§1.6): register the roster — one line per agent: name · role · scope.
 - Next `/keel-handover` block (a) gets the one-liner: "agent team created: <names>".

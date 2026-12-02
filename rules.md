@@ -277,7 +277,7 @@
 40. **Team scale-up** (one-run setup: `/keel-team`). Memory caps GROW with headcount: the AI PROPOSES a raise (a starving board, a 5+
     person `## Now`) and on approval pins it in **`.claude/keel-caps`** (`KEY=NUMBER` per line: HANDOVER ·
     LESSONS · TASKS · RULES · HANDOVER_BLOCKS · REVIEW_DAYS · LESSONS_ENTRY · TASKS_ENTRY ·
-    TASKS_ENTRY_CHARS · AUDIT_COMMITS · `<FILE>_KB` · CONTEXT_KB · `<FILE>_LINE_CHARS|_LINE_TOKENS`) — owner-only, `/keel-update`-safe, never raised silently.
+    TASKS_ENTRY_CHARS · AUDIT_COMMITS · AGENT_MEMORY · `<FILE>_KB` · CONTEXT_KB · `<FILE>_LINE_CHARS|_LINE_TOKENS`) — owner-only, `/keel-update`-safe, never raised silently.
     **EPIC layer:** work that does not finish in one round — or one CLASS of fix spread over many
     surfaces (§10.39) — is an EPIC, not an item: `E-<name>`, body in an ADR/spec, and the board carries
     ONLY the running sub-item `E-<name>/<n>` (each independently deliverable — if it is not, the split
@@ -370,6 +370,8 @@
     `@<name>` attribution. Without this, two writers clobber each other SILENTLY (field case:
     2026-08-12, fresh progress nearly overwritten twice during a cap pass). The owner is ONE surface too: desk decisions reach
     the owner through the orchestrator ONLY — lanes measure options, and bring the owner live test steps alone.
+    **Memory is scoped by role too:** LESSONS keeps `[all]`; `[orch]`/`[lane:x]` lessons live in
+    `reports/team/<agent>/memory.md`, orchestrator-written, loaded by that agent alone (`agent-memory.sh`; docs/memory-files.md).
     **Star, not mesh — and WOKEN, not polling:** the orchestrator assigns, workers report back to IT,
     and worker→worker messaging is BLOCKED by a hook (a permission rule cannot decide by target; and
     a decision two workers reach alone is one no shared file records). A message WAKES an idle peer

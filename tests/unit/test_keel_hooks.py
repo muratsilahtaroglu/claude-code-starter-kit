@@ -1166,3 +1166,198 @@ def test_strip_hook_opt_out_restores_one_worktree_and_keeps_it(tmp_path):
     git("commit", "-qam", "w", cwd=wt)
     assert (wt / "CLAUDE.md").exists() and (wt / ".claude" / "rules" / "r.md").exists()
     assert (repo / "worktrees").exists() and not (repo / "worktrees" / "w1" / ".git").is_dir()
+
+
+# --- agent-memory.sh: role- and lane-scoped memory (reports/2026-12-02-adr-lane-scoped-memory.md) ---
+
+AM_ORCH, AM_WK1, AM_WK2 = "s-orch-1", "s-wk1-1", "s-wk2-1"
+
+
+def _team(tmp_path, wk1="- [lane:wk1] WK1_LESSON\n", wk2="- [lane:wk2] WK2_LESSON\n",
+          orch="- [orch] ORCH_LESSON\n", caps=None):
+    agents = tmp_path / ".claude" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "team-boss.md").write_text("---\nname: team-boss\n---\nRole: orchestrator\n")
+    (agents / "team-wk1.md").write_text("---\nname: team-wk1\n---\nRole: worker\n")
+    (agents / "team-wk2.md").write_text("---\nname: team-wk2\n---\nRole: worker\n")
+    (tmp_path / ".claude" / "agent-team-sessions").write_text(
+        f"{AM_ORCH} boss 2026-12-02\n{AM_WK1} wk1 2026-12-02\n{AM_WK2} wk2 2026-12-02\n")
+    for name, body in (("boss", orch), ("wk1", wk1), ("wk2", wk2)):
+        d = tmp_path / "reports" / "team" / name
+        d.mkdir(parents=True)
+        if body is not None:
+            (d / "memory.md").write_text(body)
+    if caps:
+        (tmp_path / ".claude" / "keel-caps").write_text(caps)
+    return tmp_path
+
+
+def _am(proj, sid, source="startup"):
+    return run_hook("agent-memory.sh", {"session_id": sid, "source": source}, proj)
+
+
+@pytest.mark.parametrize("source", ["startup", "resume", "clear", "compact"])
+def test_agent_memory_worker_sees_only_its_own_lane(tmp_path, source):
+    code, out = _am(_team(tmp_path), AM_WK1, source)
+    assert code == 0
+    assert "WK1_LESSON" in out
+    assert "WK2_LESSON" not in out and "ORCH_LESSON" not in out
+    assert "lane memories" not in out.lower()  # the index is the orchestrator's
+
+
+def test_agent_memory_orchestrator_gets_role_memory_and_index_not_lane_bodies(tmp_path):
+    code, out = _am(_team(tmp_path), AM_ORCH, "compact")
+    assert code == 0
+    assert "ORCH_LESSON" in out
+    assert "WK1_LESSON" not in out and "WK2_LESSON" not in out
+    assert "@wk1: 1 entries" in out and "@wk2: 1 entries" in out
+    assert "@boss:" not in out  # its own file is loaded, not indexed
+
+
+def test_agent_memory_solo_project_is_silent(tmp_path):
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "agent-team-sessions").write_text(f"{AM_WK1} wk1 2026-12-02\n")
+    d = tmp_path / "reports" / "team" / "wk1"
+    d.mkdir(parents=True)
+    (d / "memory.md").write_text("- WK1_LESSON\n")
+    code, out = _am(tmp_path, AM_WK1)
+    assert code == 0 and out == ""  # no team charters → no team
+
+
+@pytest.mark.parametrize("sid", ["unmapped-session", "", "s-wk1-.*", "s-wk1-1 wk2"])
+def test_agent_memory_unmapped_or_odd_session_is_silent(tmp_path, sid):
+    code, out = _am(_team(tmp_path), sid)
+    assert code == 0 and out == ""
+
+
+def test_agent_memory_missing_or_empty_file_is_silent(tmp_path):
+    proj = _team(tmp_path, wk1="", wk2=None)
+    assert _am(proj, AM_WK1) == (0, "")
+    assert _am(proj, AM_WK2) == (0, "")
+    code, out = _am(proj, AM_ORCH)  # index skips empty/missing lane files
+    assert code == 0 and "@wk1" not in out and "@wk2" not in out and "ORCH_LESSON" in out
+
+
+def test_agent_memory_agent_name_is_never_a_path(tmp_path):
+    proj = _team(tmp_path)
+    (proj / ".claude" / "agent-team-sessions").write_text("s-evil ../../etc 2026-12-02\n")
+    assert _am(proj, "s-evil") == (0, "")
+
+
+def test_agent_memory_mapping_without_charter_is_silent(tmp_path):
+    proj = _team(tmp_path)
+    (proj / ".claude" / "agents" / "team-wk1.md").unlink()
+    assert _am(proj, AM_WK1) == (0, "")
+
+
+def test_agent_memory_overflow_prints_whole_lines_and_warns(tmp_path):
+    lines = "".join(f"- [lane:wk1] lesson {i:03d} ünlü ğ\n" for i in range(40))
+    proj = _team(tmp_path, wk1=lines, caps="AGENT_MEMORY=300  # tuned 2026-12-02\n")
+    code, out = _am(proj, AM_WK1)
+    assert code == 0
+    body = out.split("\n", 1)[1].split("[keel] reports/team/wk1/memory.md is", 1)[0]
+    assert len(body.encode()) <= 300
+    assert body.endswith("\n") and all(l.startswith("- [lane:wk1] lesson ") and l.endswith("ğ")
+                                       for l in body.splitlines())
+    assert "lesson 000" in body and "lesson 039" not in body
+    assert f"is {len(lines.encode())} bytes, over the 300-byte budget" in out
+
+
+def test_agent_memory_cap_is_clamped_below_the_hook_output_limit(tmp_path):
+    big = "".join(f"- [orch] lesson {i:04d} padding padding padding\n" for i in range(400))
+    proj = _team(tmp_path, orch=big, caps="AGENT_MEMORY=50000\n")
+    code, out = _am(proj, AM_ORCH)
+    assert code == 0 and "over the 8" in out  # 9000 minus the 2-lane index
+    assert len(out.encode()) < 9500
+
+
+def test_agent_memory_many_lanes_keep_the_whole_output_under_the_limit(tmp_path):
+    big = "".join(f"- [orch] lesson {i:04d} padding padding padding\n" for i in range(400))
+    proj = _team(tmp_path, orch=big, caps="AGENT_MEMORY=9000\n")
+    for i in range(60):
+        d = proj / "reports" / "team" / f"lane-with-a-rather-long-name-{i:02d}"
+        d.mkdir(parents=True)
+        (d / "memory.md").write_text("- [lane:x] L\n")
+    code, out = _am(proj, AM_ORCH)
+    assert code == 0 and len(out.encode()) < 9500
+    # glob order: the 20 shown are the "lane-…" names (they sort before wk1/wk2), 42 are summarised
+    assert out.count("lane-with-a-rather-long-name-") == 20 and "… and 42 more" in out
+
+
+def test_agent_memory_huge_cap_value_is_quiet_and_bounded(tmp_path):
+    proj = _team(tmp_path, caps="AGENT_MEMORY=99999999999999999999999\n")
+    r = subprocess.run(["bash", str(HOOKS / "agent-memory.sh")], capture_output=True, text=True,
+                       input=json.dumps({"session_id": AM_WK1, "source": "startup"}),
+                       env=dict(os.environ, CLAUDE_PROJECT_DIR=str(proj)), cwd=str(proj))
+    assert r.returncode == 0 and r.stderr == "" and "WK1_LESSON" in r.stdout
+
+
+def test_agent_memory_caps_last_line_without_newline_is_read(tmp_path):
+    lines = "".join(f"- [lane:wk1] lesson {i:03d}\n" for i in range(40))
+    proj = _team(tmp_path, wk1=lines, caps="AGENT_MEMORY=200")  # no trailing newline
+    assert "over the 200-byte budget" in _am(proj, AM_WK1)[1]
+
+
+def test_agent_memory_file_without_final_newline_does_not_glue(tmp_path):
+    proj = _team(tmp_path, orch="- [orch] ORCH_LESSON")  # no final newline
+    out = _am(proj, AM_ORCH)[1]
+    assert "ORCH_LESSON\n[keel] Lane memories" in out
+
+
+def test_agent_memory_symlinked_file_is_ignored(tmp_path):
+    proj = _team(tmp_path)
+    m = proj / "reports" / "team" / "wk1" / "memory.md"
+    m.unlink()
+    m.symlink_to(proj / "reports" / "team" / "boss" / "memory.md")
+    assert _am(proj, AM_WK1) == (0, "")
+    assert "@wk1" not in _am(proj, AM_ORCH)[1]
+
+
+def test_agent_memory_numeric_looking_ids_match_as_strings(tmp_path):
+    proj = _team(tmp_path)
+    (proj / ".claude" / "agent-team-sessions").write_text("1000 wk1 2026-12-02\n")
+    assert _am(proj, "1e3") == (0, "")
+
+
+def test_agent_memory_is_registered_for_every_sessionstart_source():
+    cfg = json.loads((REPO / ".claude" / "settings.json").read_text())
+    groups = cfg["hooks"]["SessionStart"]
+    hit = [g for g in groups for h in g["hooks"] if h["command"].endswith("/agent-memory.sh")]
+    assert hit, "agent-memory.sh is not registered under SessionStart"
+    assert all(s in hit[0].get("matcher", "") for s in ("startup", "resume", "clear", "compact"))
+
+
+def test_agent_memory_non_ascii_lane_names_and_long_agent_name_stay_under_the_limit(tmp_path):
+    big = "".join(f"- [orch] lesson {i:04d} padding padding padding\n" for i in range(400))
+    proj = _team(tmp_path, orch=big, caps="AGENT_MEMORY=9000\n")
+    for i in range(60):
+        d = proj / "reports" / "team" / ("l" + "ğ" * 120 + f"{i:02d}")
+        d.mkdir(parents=True)
+        (d / "memory.md").write_text("- [lane:x] L\n")
+    long = "o" * 200
+    (proj / ".claude" / "agents" / f"team-{long}.md").write_text("Role: orchestrator\n")
+    (proj / "reports" / "team" / long).mkdir()
+    (proj / "reports" / "team" / long / "memory.md").write_text(big)
+    (proj / ".claude" / "agent-team-sessions").write_text(f"s-long {long} 2026-12-02\n")
+    for loc in ("C.UTF-8", "en_US.UTF-8", "C"):
+        code, out = run_hook("agent-memory.sh", {"session_id": "s-long"}, proj, {"LC_ALL": loc, "LANG": loc})
+        assert code == 0 and len(out.encode()) < 9500, (loc, len(out.encode()))
+
+
+@pytest.mark.parametrize("val", ["0", "000"])
+def test_agent_memory_zero_cap_disables_the_body(tmp_path, val):
+    proj = _team(tmp_path, caps=f"AGENT_MEMORY={val}\n")
+    assert _am(proj, AM_WK1) == (0, "")
+    out = _am(proj, AM_ORCH)[1]
+    assert "ORCH_LESSON" not in out and "@wk1" in out
+
+
+def test_agent_memory_leading_zeros_keep_the_value(tmp_path):
+    proj = _team(tmp_path, caps="AGENT_MEMORY=0000008000\n")
+    assert "WK1_LESSON" in _am(proj, AM_WK1)[1]
+
+
+@pytest.mark.parametrize("val", ["", "  # todo"])
+def test_agent_memory_empty_cap_value_keeps_the_default(tmp_path, val):
+    proj = _team(tmp_path, caps=f"AGENT_MEMORY={val}\n")
+    assert "WK1_LESSON" in _am(proj, AM_WK1)[1]

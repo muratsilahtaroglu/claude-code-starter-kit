@@ -96,6 +96,43 @@ lessons were always-relevant, ~52% bound specific files, and any one task needed
   in place to protect 55 line anchors, leaving a 1000-line file that was half empty lines — still
   paid for, still at its line cap.
 
+### Agent teams — scope by ROLE and LANE, not only by file
+
+`paths:` can scope a lesson to files. It cannot scope a lesson to WHO needs it. On a same-machine agent
+team, two field teams' LESSONS had these shares, by characters:
+- **orchestrator-only** entries (git staging, rituals, routing, owner communication): 21–25%;
+- **one-lane-only** entries: 3–26%.
+
+Every worker loaded all of it after every compaction. The measurement and the probe are in
+`reports/2026-12-02-adr-lane-scoped-memory.md`.
+
+- **Tag every new entry:** `[all]` · `[orch]` · `[lane:<agent>]`, next to the kind tag. In doubt,
+  `[all]`.
+  - On a team project (`.claude/agents/team-*.md` exists) the entry-budget hook blocks a NEW
+    untagged entry, and a `[lane:x]` tag that names no agent.
+  - Old entries are grandfathered until `/keel-distill` tags them, or until their FIRST line is
+    edited: the gate matches entries by that line, so a reworded first line needs the tag too.
+- **Per-agent memory:** `reports/team/<agent>/memory.md`, one per agent, the orchestrator included.
+  - `/keel-distill` moves `[orch]` and `[lane:x]` entries there verbatim.
+  - The **`agent-memory.sh`** SessionStart hook resolves the session's agent from
+    `.claude/agent-team-sessions` and injects that agent's file only. A probe showed it is re-injected
+    after compaction, reflecting the CURRENT file.
+  - The orchestrator also gets a one-line index of the lane memories, not their contents.
+  - Cap: `AGENT_MEMORY` bytes (default 8000, ≈ characters in English). The whole output stays
+    under Claude Code's 10k-per-hook limit. An overflow prints the head plus a warning.
+- **One writer:** the orchestrator writes every `memory.md`, as with all curated surfaces (rules
+  §10.42). Workers still report findings through their `board.md` inbox.
+- **Escalation:** a lesson that two lanes turn out to need returns to `LESSONS.md` as `[all]`. Lane
+  memory must not trap shared knowledge.
+- **Why not skills or nested `CLAUDE.md`:**
+  - Nested memory and `paths:` rules are lost at compaction until a file matches again.
+  - A skill's lessons are re-injected only within the process that invoked the skill: they are lost
+    on restart, and the skill body is cut at 20,000 characters.
+  - Lessons a project commits into a kit skill turn every later `/keel-update` of that skill into a
+    hunk-by-hunk merge.
+- **Solo projects:** no change. There are no charters, so the hook stays silent and the tag is not
+  required.
+
 **Promotion deletes the entry.** Never leave a "moved to X" stub — a field case left 42 lines of them,
 taxing every session. The one surviving pointer is a line in the file's `## Index` router:
 *what → where → when it loads*.

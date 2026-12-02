@@ -400,3 +400,67 @@ def test_a_project_key_that_is_a_word_subset_of_a_known_key_is_not_a_typo(handov
     eb = _load_hook()
     notes = eb.caps_notes(str(handover))
     assert len(notes) == 1 and "`TASKS_KBB`" in notes[0], notes
+
+
+# --------------------------------------------------------------------------
+# Scope tags on an agent team (reports/2026-12-02-adr-lane-scoped-memory.md)
+# --------------------------------------------------------------------------
+
+@pytest.fixture
+def team(project):
+    agents = project / ".claude" / "agents"
+    agents.mkdir()
+    for n in ("boss", "wk1"):
+        (agents / f"team-{n}.md").write_text(f"---\nname: team-{n}\n---\n")
+    return project
+
+
+@pytest.mark.parametrize("tag", ["[all]", "[orch]", "[lane:wk1]"])
+def test_team_new_entry_with_scope_tag_passes(team, tag):
+    rc, _ = run(team, edit(team, SHORT, SHORT + f"- 2026-12-02 [rule] {tag} — tagged\n"))
+    assert rc == ALLOW
+
+
+def test_team_new_untagged_entry_blocks(team):
+    rc, out = run(team, edit(team, SHORT, SHORT + "- 2026-12-02 [rule] — untagged\n"))
+    assert rc == BLOCK and "no scope tag" in out and "[all]" in out
+
+
+def test_team_lane_tag_must_name_an_agent(team):
+    rc, out = run(team, edit(team, SHORT, SHORT + "- 2026-12-02 [rule] [lane:wk9] — typo\n"))
+    assert rc == BLOCK and "[lane:wk9] names no agent" in out
+
+
+def test_team_old_untagged_entries_are_grandfathered(team):
+    # SHORT has no tag; editing its continuation (same head) and a Write of the whole file pass
+    rc, _ = run(team, edit(team, "  one detail line\n", "  one detail line, reworded\n"))
+    assert rc == ALLOW
+    rc, _ = run(team, write(team, (team / "LESSONS.md").read_text() + "\n"))
+    assert rc == ALLOW
+
+
+def test_team_tag_in_a_continuation_line_does_not_count(team):
+    rc, _ = run(team, edit(team, SHORT, SHORT + "- 2026-12-02 [rule] — x\n  [all]\n"))
+    assert rc == BLOCK
+
+
+def test_solo_project_needs_no_scope_tag(project):
+    rc, _ = run(project, edit(project, SHORT, SHORT + "- 2026-12-02 [rule] — untagged\n"))
+    assert rc == ALLOW
+
+
+def test_scope_tag_applies_only_to_root_lessons(team):
+    sub = team / "area"
+    sub.mkdir()
+    (sub / "LESSONS.md").write_text("# x\n")
+    payload = {"tool_input": {"file_path": str(sub / "LESSONS.md"), "old_string": "# x\n",
+                              "new_string": "# x\n- 2026-12-02 — untagged\n"}}
+    rc, _ = run(team, payload)
+    assert rc == ALLOW
+
+
+def test_team_rewording_an_old_first_line_needs_the_tag_and_says_so(team):
+    rc, out = run(team, edit(team, "- 2026-08-27 — short entry\n", "- 2026-08-27 — short entry, reworded\n"))
+    assert rc == BLOCK and "reworded" in out
+    rc, _ = run(team, edit(team, "- 2026-08-27 — short entry\n", "- 2026-08-27 [all] — short entry, reworded\n"))
+    assert rc == ALLOW

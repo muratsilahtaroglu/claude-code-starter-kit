@@ -32,6 +32,21 @@ For each block being rotated, triage by criticality — **content-aware, not age
   file-scoped and any one task needed ~15% of the file — the always-on core is the minority
   (`reports/2026-08-17-lessons-scope-audit.md`).
 - Merge duplicates and near-duplicates into the stronger phrasing (keep the earliest date).
+- **Agent team: route by SCOPE** (`reports/2026-12-02-adr-lane-scoped-memory.md`). Every entry
+  says who needs it — `[all]` · `[orch]` · `[lane:<agent>]`. The entry-budget hook demands a tag on
+  NEW entries, so untagged entries are old ones: tag them in this pass, `[all]` when in doubt.
+  - **Move** `[orch]` and `[lane:x]` entries VERBATIM into `reports/team/<agent>/memory.md`. The
+    `agent-memory` SessionStart hook injects that file into its own agent only, and re-injects it
+    after every compaction and restart. Move ONLY to a file the orchestrator writes; the worker
+    reads it and never edits it (§10.42).
+  - **Escalate:** a lesson that appears in two agents' memories, or that a lane's work keeps
+    needing from another lane, goes back to `LESSONS.md` as `[all]`. Lane memory must not trap
+    shared knowledge.
+  - **Keep each `memory.md` under `AGENT_MEMORY`** (`.claude/keel-caps`). An overflow is loaded
+    head-only, and the hook says so every session. Work the same retire, promote and cool exits
+    inside it.
+  - **Field numbers:** orchestrator-only entries were 21–25% of two teams' LESSONS characters, and
+    lane-only entries 3–26%.
 - **Start where the SessionStart hook pointed:** above 70% of the cap it names the OLDEST unpromoted
   entries and the inflow since the last distill. Those are the triage queue — ask of each: still
   true → promote (below) · proven wrong → retire · resolved → delete. A file with an inflow valve

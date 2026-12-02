@@ -3,7 +3,7 @@
 <!-- `test_<name>.py` — what it guards + origin (phase/bug). Example:
 `test_scoring.py` — scoring edge cases: 0-price, missing fields (phase 2; the silent-NaN bug). -->
 
-`test_keel_hooks.py` — the kit's own hook regression matrix (197 cases: block-dangerous ·
+`test_keel_hooks.py` — the kit's own hook regression matrix (225 cases: block-dangerous ·
 owner-guard · reground TASKS parsing + repo invariants · the workspace-trust check that names
 allow rules withheld until the trust dialog is accepted, silent when trusted, when there are no
 allow rules, or when the config is unreadable · the review-DECAY check: an old delivery is named
@@ -20,7 +20,14 @@ worktrees are found via the COMMON git dir, the covered check uses picomatch sem
 `strip-worktree-memory.sh`: linked worktrees lose CLAUDE.md + rules on disk, the main checkout never,
 commits keep the files, a conflicted merge is re-stripped by post-commit, a local edit is never deleted,
 a recreated file is made visible, a subdirectory run never strips the main checkout, non-ASCII rule
-names strip, a per-worktree opt-out marker restores one worktree · an ADR cited in a NUL-bearing file still counts). Origin: three security bypasses shipped
+names strip, a per-worktree opt-out marker restores one worktree · an ADR cited in a NUL-bearing file still counts ·
+`agent-memory.sh`: a worker gets only its own lane memory on every SessionStart source, the orchestrator its
+role memory plus an index (never lane bodies), solo/unmapped/odd ids/missing charter/empty file stay silent,
+an agent name is never a path, an overflow prints whole lines plus a warning, the WHOLE output stays under
+the 10k hook-output limit even with 60 lanes, non-ASCII lane names under any locale and a 200-char agent name
+(sizes are bytes, index ≤ 20 lines + "more"), AGENT_MEMORY=0 disables the body while leading zeros keep a value and an empty value keeps the default, a huge cap value is quiet, a caps
+file without a final newline is read, a memory file without one does not glue onto the index, a symlinked
+memory.md is ignored, numeric-looking ids match as strings, and the hook is registered for every source). Origin: three security bypasses shipped
 while eleven commit messages claimed a verified matrix — every one had been run in a session and
 thrown away (`reports/2026-08-18-hook-audit.md`). KIT-OWNED: `/keel-update` replaces
 `test_keel_*.py`, so never put your project's tests in that name.
@@ -73,7 +80,7 @@ reference the artefact never earned; measured on a live project where the class 
 in one day under a written rule, which is why §6.18 became a gate (§10.38). KIT-OWNED.
 
 `test_keel_compact_check.py` — the one-call freshness gate `/keel-compact` runs (19 cases: a fresh project passes and still prints the human step · one huge line is RED under the line cap · top-block date incl. a date-range heading · STALE-DISK debt · `## Now` counted per lane · Review line without a note · ghost citation · instrument fault fails CLOSED · a project-owned entry-budget or script-style citation gate never faults or passes silently · a worker's STALE-DISK marker is not the orchestrator's debt · caps values parse like the bash reader · defaults equal the SessionStart hook's · one existing path cannot vouch for a missing note · a raised line cap scales its KB default, in both readers · an unreadable STALE-DISK marker is not settled). Born from a ritual that cost up to 59 tool turns.
-`test_keel_entry_budget.py` — the per-entry budget for the always-imported boards plus the per-LINE cap on every always-loaded root file (35 cases; the line axis: a new over-token line cannot hide behind an old over-character one · fail-open on a malformed payload · relative paths resolve against the root · a new long HANDOVER line blocks · shortening passes and lengthening blocks (dominance) · a second long line beside a longer one blocks · tunable and root-only · rules/CLAUDE guarded; the entry axis: oversized new entry
+`test_keel_entry_budget.py` — the per-entry budget for the always-imported boards plus the per-LINE cap on every always-loaded root file (45 cases; the scope axis on an agent team: a NEW LESSONS entry (or a reworded first line) needs [all]/[orch]/[lane:<agent>] on its first line, a lane tag must name a charter, old entries and solo projects pass, root LESSONS only; the line axis: a new over-token line cannot hide behind an old over-character one · fail-open on a malformed payload · relative paths resolve against the root · a new long HANDOVER line blocks · shortening passes and lengthening blocks (dominance) · a second long line beside a longer one blocks · tunable and root-only · rules/CLAUDE guarded; the entry axis: oversized new entry
 blocked · the fold-in blind spot closed (an Edit with no dated line that grows an entry past budget)
 · shrinking always passes · pre-existing backlog never blocks unrelated edits · per-file caps tunable via
 keel-caps · --check baseline auto-lowers and never auto-raises · the same gate over TASKS.md board

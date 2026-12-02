@@ -12,7 +12,8 @@
 >   `## Index` line on the topic → the knowledge graduated, the pointer is the answer.
 > - **English** (rules §9.31). Exceptions: quoted owner wording, and a language-specific domain fact
 >   whose example translation would destroy.
-> - **Format:** atomic ONE-LINE entries, dated + tagged, newest first in each group. A lesson proven
+> - **Format:** atomic ONE-LINE entries, dated + tagged (agent team: plus a scope tag
+>   `[all]` · `[orch]` · `[lane:<agent>]` — docs/memory-files.md), newest first in each group. A lesson proven
 >   WRONG is retired: the entry moves verbatim to `docs/lessons-retired.md` with its refutation and
 >   ONE corrective line stays here — never silently deleted, never a stub paying rent every session.
 > - **Keep only ALWAYS-relevant lessons.** File-scoped → a `paths:`-scoped rule (or SKILL, if it must

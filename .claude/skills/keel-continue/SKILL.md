@@ -75,7 +75,9 @@ Take them in order; the FIRST that matches wins.
 The verdicts differ, because the orchestrator takes no work items of its own (§10.42):
 1. **SYNC** — any `reports/team/*/board.md` newer than `TASKS.md` (the reground hook counts them):
    read the boards, then write the shared files — statuses and `## Review` moves into TASKS,
-   findings into LESSONS with `@<name>` attribution, index lines into `reports/team/README.md`.
+   findings into LESSONS with `@<name>` attribution AND a scope tag (`[all]` · `[orch]` · `[lane:<name>]`;
+   a lane-only or orchestrator-only finding may go straight into that agent's `reports/team/<agent>/memory.md`,
+   which the agent-memory hook loads for that agent alone), index lines into `reports/team/README.md`.
 2. **ROUTE** — anything sitting in `## Review`: routing is yours alone (a deliverer never picks its
    own reviewer). **First apply the TIER the item was assigned at (§10.41):** a T0 (measurement ·
    doc · 0 product code) or T1 (product code, behaviour unchanged) delivery does not belong in

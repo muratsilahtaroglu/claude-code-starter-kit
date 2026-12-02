@@ -84,8 +84,8 @@ There are three layers. Each has exactly one loading channel and one writer.
 | Layer | Content | Channel | Loaded by | Writer |
 |---|---|---|---|---|
 | **Core** | `CLAUDE.md`, `rules.md`, `TASKS.md`, `HANDOVER.md`, and the `[all]` lessons in `LESSONS.md` | root `@import` (unchanged) | everyone | orchestrator (§10.42, unchanged) |
-| **Role** | `[orch]` lessons: staging/commit, rituals, routing, assignment, curation | a `## Lessons` section at the TOP of the owning skill (`keel-handover`, `keel-continue`, …), ≤ `SKILL_LESSONS` chars (§6a) | only a session that runs that skill, which in practice is the orchestrator | orchestrator, at `/keel-distill` |
-| **Lane** | `[lane:<name>]` lessons, plus a short lane state note | `reports/team/<name>/memory.md`, injected by a new SessionStart hook `lane-memory.sh` | only the worker whose identity resolves to `<name>`; the orchestrator gets a one-line-per-lane index | orchestrator, at sync/distill |
+| **Role** | `[orch]` lessons: staging/commit, rituals, routing, assignment, curation | `reports/team/<orchestrator>/memory.md`, injected by `agent-memory.sh` (amendment 3, §6a) | only the orchestrator | orchestrator, at `/keel-distill` |
+| **Lane** | `[lane:<name>]` lessons, plus a short lane state note | `reports/team/<name>/memory.md`, injected by the same SessionStart hook, `agent-memory.sh` | only the worker whose identity resolves to `<name>`; the orchestrator gets a one-line-per-lane index | orchestrator, at sync/distill |
 
 **Why the orchestrator writes `memory.md`:**
 - §10.42 gives every curated memory surface exactly one writer.
@@ -94,21 +94,26 @@ There are three layers. Each has exactly one loading channel and one writer.
   a scope tag, or, for a `[lane:x]` finding, directly into that lane's `memory.md`.
 - A worker never writes its own `memory.md`, so it never races the curator.
 
-**The `lane-memory.sh` hook:**
-- It resolves identity the same way the reground hook does.
-- Worker: prints `memory.md`. If the file exceeds `LANE_MEMORY` characters (new `.claude/keel-caps`
-  key, default 8000), it prints the head plus a warning naming the overflow, so the cap is never
-  silently exceeded. 8000 keeps it under the 10k-per-hook limit.
-- Orchestrator: prints `<name>: <first line> (<size>)` for each lane.
-- No identity (solo project, unmapped session): prints nothing. Solo behaviour is unchanged.
+**The `agent-memory.sh` hook** (named `lane-memory.sh` until amendment 3; as built):
+- It resolves identity the same way the reground hook does: exact session-id match in
+  `.claude/agent-team-sessions`, plus a `team-<agent>.md` charter. A name that could be a path is
+  rejected.
+- **Any agent:** prints its own `reports/team/<agent>/memory.md`. A symlinked file is ignored.
+- **Orchestrator:** additionally gets `@<lane>: N entries, M bytes` for up to 20 other lanes, then
+  "… and K more".
+- **Cap:** the body is capped at `AGENT_MEMORY` bytes (new `.claude/keel-caps` key, default 8000).
+  The index is subtracted from that budget, so the whole output stays under 9500 bytes, below
+  Claude Code's 10k-per-hook limit. An overflow prints the whole-line head plus a warning, so the
+  cap is never silently exceeded.
+- **No identity** (solo project, unmapped session): prints nothing. Solo behaviour is unchanged.
 - It always exits 0 and never blocks a session.
 
 **Scope tags:**
 - New `LESSONS.md` entries carry `[all]`, `[orch]` or `[lane:<name>]` next to the kind tag.
 - `entry-budget.py` blocks a NEW untagged entry only on a team project, detected the same way as
-  above (team charters exist). Old entries are grandfathered.
+  above (team charters exist). Old entries are grandfathered until their first line is edited.
 - `/keel-distill` gets two exits:
-  - `[orch]` entry → the owning skill's `## Lessons`;
+  - `[orch]` entry → the orchestrator's `reports/team/<orchestrator>/memory.md` (amendment 3);
   - `[lane:x]` entry → that lane's `memory.md`.
 
   Each move keeps one router line in `## Index` only when the cluster needs one.
@@ -195,19 +200,40 @@ There are three layers. Each has exactly one loading channel and one writer.
    runs again.** This is accepted: a role lesson governs the ritual, and invoking the ritual reloads
    it. It is not a reason to put them back in the always-loaded core.
 
-## 7. Files touched (expected)
+3. **Role lessons move from skills to `reports/team/<orchestrator>/memory.md`** (decided while
+   implementing, 2026-12-02). `/keel-update` classes `.claude/skills/**` as TOOLING. A project that
+   commits its own lessons into a kit skill turns that skill into a REVIEW file: every later kit change
+   to it becomes a hunk-by-hunk merge.
 
-- **New:** `.claude/hooks/lane-memory.sh`.
+   The orchestrator is an agent with its own folder, so one mechanism now serves both layers: the
+   `agent-memory.sh` hook injects the session's own `memory.md`. For the orchestrator, that file holds
+   the `[orch]` lessons.
+
+   This also removes amendment 2's restart gap. A SessionStart hook runs after a restart as well, so
+   role lessons no longer wait for the next ritual. The cost is that the orchestrator loads its role
+   lessons even when it is not running a ritual. Most of its work is rituals, routing and curation, so
+   that cost is accepted.
+
+   The `SKILL_LESSONS` key from amendment 1 is dropped. The one cap, `AGENT_MEMORY`, covers both
+   layers.
+
+## 7. Files touched (as built)
+
+- **New:** `.claude/hooks/agent-memory.sh`.
 - **Hook and config updates:**
   - `.claude/settings.json` (SessionStart registration);
-  - `.claude/keel-caps.example` (`LANE_MEMORY`);
-  - `.claude/hooks/entry-budget.py` (scope tag on team projects).
+  - `.claude/hooks/README.md` (hook row);
+  - `.claude/keel-caps.example` (`AGENT_MEMORY`);
+  - `.claude/hooks/entry-budget.py` (scope tag on team projects; `AGENT_MEMORY` added as a known key).
 - **Skill updates:**
-  - `.claude/skills/keel-distill/SKILL.md` (two exits plus escalation);
-  - `.claude/skills/keel-continue/SKILL.md` (sync files lane findings);
-  - `.claude/skills/keel-agent-team-create/SKILL.md` (seed `memory.md`);
-  - an empty `## Lessons` section in the ritual skills.
+  - `.claude/skills/keel-distill/SKILL.md` (scope routing plus escalation);
+  - `.claude/skills/keel-continue/SKILL.md` (SYNC tags findings);
+  - `.claude/skills/keel-agent-team-create/SKILL.md` (seed `memory.md`).
 - **Docs and rules:**
-  - `rules.md` §9.31/§10.42 (a short invariant plus a pointer, within the rule budget);
-  - `docs/memory-files.md`, `docs/steering.md`, and the `LESSONS.md` header (tag vocabulary).
-- **Tests:** `tests/unit/test_keel_hooks.py` and its README.
+  - `rules.md` §10.40 key list and a two-line §10.42 invariant;
+  - `docs/memory-files.md` ("Agent teams — scope by ROLE and LANE");
+  - the `LESSONS.md` header.
+- **Tests:**
+  - `tests/unit/test_keel_hooks.py` (agent-memory);
+  - `tests/unit/test_keel_entry_budget.py` (scope gate);
+  - `tests/unit/README.md`.
