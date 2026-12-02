@@ -5,7 +5,7 @@ description: Periodic rules-compliance spot-check — spawns the read-only audit
 
 # /keel-audit — check the recent work against rules.md
 
-When: the SessionStart hook nudges (default: >25 commits since the last audit), at `/keel-phase-review`, or
+When: the SessionStart hook nudges (>AUDIT_COMMITS commits since the last audit — default 25, tunable in `.claude/keel-caps`), at `/keel-phase-review`, or
 on demand. Complements — never replaces — `/keel-distill` (memory lint) and `verifier` (single claims): this
 is the "is the project still following its own constitution?" sweep. Post-compact drift gets a free
 30-second inline self-check from the re-ground hook; this skill is the deep pass.
@@ -20,7 +20,7 @@ is the "is the project still following its own constitution?" sweep. Post-compac
    tracked until this table existed; a finding-producing audit that never measures change is noise.
 1. **Scope.** Phase-0 guard: if the source tree is still empty and the docs are placeholders, report
    "phase 0 — nothing to audit yet" and stop. Otherwise the range is `$(cat .claude/last-audit)..HEAD`
-   when the marker exists (else the last ~25 commits).
+   when the marker exists (else the last ~AUDIT_COMMITS commits, default 25).
 2. **Run.** Spawn the `auditor` subagent (`.claude/agents/auditor.md`) with the range — don't audit
    inline; the point is fresh eyes in an isolated context. Spot-check its claims before acting (§4.11:
    verify, don't trust).

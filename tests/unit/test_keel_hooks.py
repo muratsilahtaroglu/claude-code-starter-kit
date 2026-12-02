@@ -753,6 +753,22 @@ def test_missing_marker_counts_from_the_root_without_crying_corruption(tmp_path)
     assert "UNREADABLE" not in out
 
 
+def test_audit_threshold_is_tunable_via_keel_caps(tmp_path):
+    """Field case 2026-11-25: an agent team at 80+ commits/day got the costly audit nudge every
+    session from the hard-coded 25 — AUDIT_COMMITS in .claude/keel-caps moves the threshold."""
+    proj = _audit_world(tmp_path, None, extra_commits=30)  # 31 commits, no marker
+    caps = proj / ".claude" / "keel-caps"
+    caps.write_text("AUDIT_COMMITS=40  # busy repo\n")
+    _, out = run_hook("session-start-reground.sh", {"source": "startup"}, proj)
+    assert "commits since the last rules audit" not in out
+    caps.write_text("AUDIT_COMMITS=30\n")
+    _, out = run_hook("session-start-reground.sh", {"source": "startup"}, proj)
+    assert "31 commits since the last rules audit (threshold 30" in out
+    caps.write_text("AUDIT_COMMITS=abc\n")  # garbage → default 25, no bash error
+    _, out = run_hook("session-start-reground.sh", {"source": "startup"}, proj)
+    assert "(threshold 25" in out
+
+
 def test_abbreviated_sha_is_a_valid_clock(tmp_path):
     proj = _audit_world(tmp_path, "HEAD\n")
     short = (proj / ".claude" / "last-audit").read_text().strip()[:7]

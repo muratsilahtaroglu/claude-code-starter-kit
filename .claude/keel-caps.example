@@ -16,6 +16,10 @@
 # RULES=400               # lines in rules.md (the stock template uses most of it — measure: wc -l rules.md)
 # REVIEW_DAYS=3           # days a `## Review` line may wait before it is named
 #
+# --- ritual cadence ---
+# AUDIT_COMMITS=25        # commits since .claude/last-audit before SessionStart nudges /keel-audit
+#                         # (busy agent-team repos: 150–200 — the audit is an expensive sub-agent run)
+#
 # --- size caps in KB (a line cap is blind to line length). A raised line cap scales its KB default
 # --- in proportion (LESSONS=500 → LESSONS_KB 80) unless the KB key is set explicitly ---
 # HANDOVER_KB=24

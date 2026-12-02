@@ -32,13 +32,13 @@ esac
 # Cap checks (rules.md §9.33): warn when a memory file needs /keel-distill. The numbers below are the
 # SOLO DEFAULTS — a team project tunes them in .claude/keel-caps (PROTECTED: /keel-update never touches
 # it; owner-only via owner-guard; rules.md §10.40), one KEY=NUMBER per line:
-#   HANDOVER=150  LESSONS=250  TASKS=100  RULES=400  HANDOVER_BLOCKS=3  REVIEW_DAYS=3
+#   HANDOVER=150  LESSONS=250  TASKS=100  RULES=400  HANDOVER_BLOCKS=3  REVIEW_DAYS=3  AUDIT_COMMITS=25
 #   HANDOVER_KB=24  LESSONS_KB=40  TASKS_KB=16  RULES_KB=48  CLAUDE_KB=16  CONTEXT_KB=120
 # The _KB caps exist because a LINE cap is blind to line LENGTH: measured on a live project, HANDOVER
 # read 146/150 lines (green) at 244 KB — one line held 135 KB — and auto-compact fired 3x in 5 min.
 # The AI PROPOSES a raise (headcount grew, board starves), the USER approves, the file pins it — never
 # raised silently. Skills (distill/compact) and template headers defer to this same file.
-cap_H=150; cap_L=250; cap_T=100; cap_R=400; cap_B=3; cap_RD=3
+cap_H=150; cap_L=250; cap_T=100; cap_R=400; cap_B=3; cap_RD=3; cap_AU=25
 kb_H=24; kb_L=40; kb_T=16; kb_R=48; kb_C=16; kb_ALL=120
 if [ -f "$DIR/.claude/keel-caps" ]; then
   while IFS='=' read -r k v; do
@@ -49,7 +49,7 @@ if [ -f "$DIR/.claude/keel-caps" ]; then
     [ -n "$v" ] || continue
     case "$k" in
       HANDOVER) cap_H=$v ;; LESSONS) cap_L=$v ;; TASKS) cap_T=$v ;;
-      RULES) cap_R=$v ;; HANDOVER_BLOCKS) cap_B=$v ;; REVIEW_DAYS) cap_RD=$v ;;
+      RULES) cap_R=$v ;; HANDOVER_BLOCKS) cap_B=$v ;; REVIEW_DAYS) cap_RD=$v ;; AUDIT_COMMITS) cap_AU=$v ;;
       HANDOVER_KB) kb_H=$v ;; LESSONS_KB) kb_L=$v ;; TASKS_KB) kb_T=$v ;;
       RULES_KB) kb_R=$v ;; CLAUDE_KB) kb_C=$v ;; CONTEXT_KB) kb_ALL=$v ;;
     esac
@@ -177,7 +177,7 @@ fi
 
 # Audit-due nudge (/keel-audit): deterministic detection ONLY — the hook never spawns the auditor itself.
 # Marker: .claude/last-audit (the audited HEAD sha, written by /keel-audit; committed, so the whole team
-# shares one clock). Threshold: 25 commits (~5 sessions); tune freely. No marker = count from the
+# shares one clock). Threshold: AUDIT_COMMITS in .claude/keel-caps (default 25, ~5 sessions). No marker = count from the
 # beginning of history — right for brownfield adopts, quiet on young repos.
 # ⚠ Read the FIRST TOKEN of the FIRST LINE, and nothing else. The original scraped hex characters out
 # of the WHOLE file (`tr -cd '0-9a-fA-F'`), so any prose after the sha donated its a-f letters: a
@@ -202,8 +202,8 @@ if git -C "$DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     n=$(git -C "$DIR" rev-list --count HEAD 2>/dev/null || true)
   fi
   n=${n:-0}
-  if [ "$n" -gt 25 ]; then
-    echo "[keel] ${n} commits since the last rules audit — run /keel-audit at the next natural boundary (it skips itself on a phase-0 project)."
+  if [ "$n" -gt "$cap_AU" ]; then
+    echo "[keel] ${n} commits since the last rules audit (threshold ${cap_AU}, AUDIT_COMMITS in .claude/keel-caps) — run /keel-audit at the next natural boundary (it skips itself on a phase-0 project)."
   fi
 fi
 
