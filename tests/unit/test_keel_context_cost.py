@@ -303,8 +303,8 @@ def test_a_backdated_compaction_summary_is_a_boundary_not_a_prompt(tmp_path):
         _user(-3600, "This session is being continued...", isCompactSummary=True),
         _asst(7205), _asst(7210)])
     assert sp["prompts"] == 2 and sp["responses"] == [10]  # /compact gets no reply before the boundary
-    assert sp["model"] == 15 and sp["idle"] == 0  # no gap into or out of the backdated summary
-    assert sp["human_wait"] == 7190
+    assert sp["model"] == 15  # no gap into or out of the backdated summary
+    assert sp["human_wait"] == 3600 and sp["idle"] == 7190 - 3600  # a wait is capped at 1 h
 
 
 def test_injected_meta_lines_do_not_end_a_turn_and_interrupts_are_no_prompts(tmp_path):
@@ -356,7 +356,7 @@ def test_round_two_shapes_land_in_the_right_bucket(tmp_path):
             {"type": "text", "text": "<ide_opened_file>a.py</ide_opened_file>"},
             {"type": "text", "text": "fix the bug"}]}},
         _asst(7410)])
-    assert sp["wake_wait"] == 7200 and sp["idle"] == 0
+    assert sp["wake_wait"] == 3600 and sp["idle"] == 7200 - 3600  # the wait is capped at 1 h
     assert sp["prompts"] == 2 and sorted(sp["responses"]) == [10, 10]
     assert sp["human_wait"] == 60 + 1 + 124
 
@@ -368,3 +368,17 @@ def test_a_prompt_typed_while_the_agent_works_is_counted(tmp_path):
     sp = _speed(tmp_path, [_prompt(0), _asst(5, tool_id="b"), queued, queued, _result(60, "b"), _asst(70)])
     assert sp["prompts"] == 2  # the replayed copy counts once and sorted(sp["responses"]) == [5, 20]
     assert sp["tool"] == 55 and sp["model"] == 15 and sp["human_wait"] == 0
+
+
+def test_a_parked_session_is_idle_not_waiting_for_days(tmp_path):
+    # field: lanes parked for ~5 days booked ~116 h "waiting for the human" on their next prompt
+    day = 86400
+    sp = _speed(tmp_path, [
+        _prompt(0), _asst(5),
+        _prompt(5 * day),            # the human comes back five days later
+        _asst(5 * day + 3),
+        _prompt(6 * day, kind="peer"),  # a wake a day later
+        _asst(6 * day + 2)])
+    assert sp["human_wait"] == 3600 and sp["wake_wait"] == 3600
+    assert sp["idle"] == (5 * day - 5 - 3600) + (day - 3 - 3600)
+    assert sp["model"] == 10 and sp["responses"] == [5, 3]

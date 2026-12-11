@@ -49,6 +49,8 @@ between consecutive timestamped lines, attributed to the line that ENDS it):
   - gap ending in a human prompt (`origin.kind == human`) or a typed built-in command →
     WAITING FOR THE HUMAN — not active
   - gap ending in a peer message / task notification, or in a Monitor result → WAITING FOR A WAKE
+  - every WAIT (human or wake) is capped at 1 h; the rest is idle — a lane parked for days is not
+    "waiting for the human" for days (field: ~116 h per lane, on 2 prompts)
   - gap ending in injected context (isMeta: skill body, reminder, coordinator task) or an
     interrupt → idle; neither ends a turn nor counts as a prompt
   - a COMPACTION SUMMARY is a boundary: its timestamp is often backdated by hours, so neither the
@@ -203,6 +205,7 @@ def scan_session(path, since, until):
 
 MODEL_IDLE_S = 600   # a model gap longer than this is someone away, not generation
 TOOL_CAP_S = 3600    # a tool gap is capped here (a hung command still costs at most this much)
+WAIT_CAP_S = 3600    # a wait longer than this is a parked session, not waiting: the rest is idle
 HUMAN_TOOLS = ("AskUserQuestion", "ExitPlanMode")  # their "result" is a person answering
 WAIT_TOOLS = ("Monitor",)  # waits on a condition — not work
 
@@ -264,6 +267,13 @@ def _queued_prompt(o):
     origin = att.get("origin", o.get("origin"))
     kind = origin.get("kind") if isinstance(origin, dict) else origin
     return kind in (None, "human")
+
+
+def _wait(sp, key, gap):
+    """Book a wait, capped: a lane parked for days whose next prompt arrives booked ~116h as
+    "waiting for the human" (field, 2026-12-11) — that was idleness, not a person being waited on."""
+    sp[key] += min(gap, WAIT_CAP_S)
+    sp["idle"] += max(0.0, gap - WAIT_CAP_S)
 
 
 def scan_speed(path, since, until):
@@ -340,11 +350,11 @@ def scan_speed(path, since, until):
                        if isinstance(b, dict) and b.get("type") == "tool_result"]
                 name = names.get(ids[0], "?") if ids else "?"
                 if name in HUMAN_TOOLS:
-                    sp["human_wait"] += gap
+                    _wait(sp, "human_wait", gap)
                     if st["prompt_at"] is not None:
                         st["asked"] += gap  # the human's answer is not the agent's response time
                 elif name in WAIT_TOOLS:
-                    sp["wake_wait"] += gap
+                    _wait(sp, "wake_wait", gap)
                     if st["prompt_at"] is not None:
                         st["asked"] += gap  # waiting on a condition is not the agent responding
                 else:
@@ -358,13 +368,13 @@ def scan_speed(path, since, until):
             else:
                 close_turn()
                 if kind == "human":
-                    sp["human_wait"] += gap
+                    _wait(sp, "human_wait", gap)
                     sp["prompts"] += 1
                     st["prompt_at"] = t
                 elif kind == "command":
-                    sp["human_wait"] += gap
+                    _wait(sp, "human_wait", gap)
                 elif kind == "wake":
-                    sp["wake_wait"] += gap
+                    _wait(sp, "wake_wait", gap)
                 else:  # interrupt: whatever ran was cut off — not counted as work
                     sp["idle"] += gap
             st["prev"] = t
