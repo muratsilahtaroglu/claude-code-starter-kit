@@ -395,7 +395,8 @@ def test_listing_a_cache_dir_does_not_spoil_frozen_reuse(repo):
     (repo / ".ruff_cache").mkdir()
     (repo / ".ruff_cache" / "x").write_text("")
     (repo / "tests" / "test_c.py").write_text(
-        "import os\n\ndef test_c():\n    os.path.isdir('.ruff_cache') and os.listdir('.ruff_cache')\n")
+        "import os\n\ndef test_c():\n    try:\n        os.listdir('.ruff_cache')\n"
+        "    except FileNotFoundError:\n        pass\n")  # absent in the frozen tree: listed anyway
     _commit(repo)
     assert _run(repo, env=FROZEN).returncode == 0
     assert _check(repo).returncode == 0
