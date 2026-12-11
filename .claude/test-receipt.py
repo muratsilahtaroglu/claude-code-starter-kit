@@ -584,6 +584,7 @@ def _frozen_base(root):
 
 _HOST = re.sub(r"[^A-Za-z0-9]", "", os.uname().nodename if hasattr(os, "uname") else "") or "host"
 STALE_FROZEN_S = 24 * 3600
+FROZEN_SKIP = ("__pycache__", ".pytest_cache", ".keel")
 _CHILD = {}
 
 
@@ -674,7 +675,9 @@ def freeze_tree(root, specs):
         plus = [x[1:].strip("/") for x in specs if x.startswith("+")]
         for rel in ignored:
             rel = rel.rstrip("/")
-            if not rel or _is_cache(rel) or rel.split("/")[0] in CACHE_DIRS:
+            # only the caches a run REWRITES stay out (pyc, pytest's own); other cache-named dirs
+            # are linked like any ignored entry, so a test listing one sees the live listing
+            if not rel or any(x in FROZEN_SKIP for x in rel.split("/")) or rel.endswith((".pyc", ".pyo")):
                 continue
             copy = any(rel == q or rel.startswith(q + "/") or q.startswith(rel + "/") for q in plus)
             _mirror(os.path.join(root, rel), os.path.join(snap, rel), copy=copy)

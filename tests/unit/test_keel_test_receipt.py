@@ -402,6 +402,19 @@ def test_listing_a_cache_dir_does_not_spoil_frozen_reuse(repo):
     assert _check(repo).returncode == 0
 
 
+@pytest.mark.parametrize("frozen", [False, True])
+def test_tracked_data_in_a_cache_named_dir_is_still_read(repo, frozen):
+    (repo / ".hypothesis").mkdir()
+    (repo / ".hypothesis" / "cfg.txt").write_text("1")
+    (repo / "tests" / "test_h.py").write_text(
+        "def test_h():\n    assert open('.hypothesis/cfg.txt').read() == '1'\n")
+    _commit(repo)
+    assert _run(repo, env=FROZEN if frozen else None).returncode == 0
+    (repo / ".hypothesis" / "cfg.txt").write_text("2")
+    out = _check(repo)
+    assert out.returncode == 1 and b".hypothesis/cfg.txt" in out.stdout, out.stdout
+
+
 def test_a_listed_file_turning_into_a_dir_invalidates(repo):
     (repo / "data").mkdir()
     (repo / "data" / "plugins").write_text("i am a file")

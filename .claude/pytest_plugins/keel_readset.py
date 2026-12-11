@@ -202,7 +202,7 @@ def collect():
         # judge the parts BELOW the root: a frozen gate tree lives in <repo>/.git/keel/frozen/,
         # and a `.git` above the root silently emptied its whole read set (false reuse)
         rel = p[len(top):] if (p + os.sep).startswith(top) else p
-        return not any(x in _CACHE_NAMES or x == ".git"  # caches: the frozen tree omits them too
+        return not any(x in ("__pycache__", ".pytest_cache", ".git")
                        or x.startswith("pytest-cache-files-")  # pytest's atomic cache-write dir
                        for x in rel.split(os.sep))
 
