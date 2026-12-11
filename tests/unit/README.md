@@ -72,6 +72,32 @@ message, `.keel/` self-ignoring, serves the snapshot and never rebuilds it). Ski
 pydantic (`make tools-install`). Origin: the first live run against two field projects (2026-12-02)
 found the assigner on 3 items until the mid-line spelling was matched (then 87). KIT-OWNED.
 
+`test_keel_test_receipt.py` — the test receipt (`make test` / `make test-check`), the read-set
+recorder and the network guard (the cases a review would otherwise RE-RUN for). Inputs: uncommitted
+and untracked files, ignored local config under `+config`, symlink targets, nested repos, files the
+command names (never option DIRECTORIES), no crash on unreadable files. READ SET (the open class):
+a flat-layout root module, a `pythonpath` ini dir, a helper one package up, code imported from
+outside the repo, a module a conftest imports before the hook is armed, data read by path and a NEW
+file in a listed folder all invalidate; listings during collection do not; a receipt without a read
+set is never reused; xdist workers report theirs; a conftest reading config at IMPORT time, a
+parametrize over a glob that gains a case file, a SQLite db, a temp-dir file (direct or via an
+in-repo symlink), and a file read then rewritten all count; a file that changed or vanished WHILE
+the tests ran (content hashed after the run would lie) poisons the receipt. Env: the full pytest command,
+`PYTEST_ADDOPTS`/`PYTHONPATH`, the venv's own interpreter and its packages incl. the user site, no
+secret value stored (`*_PW`, `*_DSN`; `user:pass@` stripped), `.env` stat-only, wrappers that hide
+the interpreter refuse reuse, the probe never runs repo code. Verdicts: red, all-skipped,
+inputs-changed-mid-run (even if reverted) and log-disowned receipts are never reused; `-qq` and an
+ASCII stdout cannot blank or redden the trailer; `external_input` counted by pytest; owner waivers
+stay open until a green GATE run; worktrees share receipts with absolute log paths; non-git dirs
+work. `keel_netguard`: a swallowed blocked connect/lookup/sendmsg fails the test, an attempt in
+session teardown, at interpreter exit or in an xdist worker fails the RUN, a nested pytest does not
+inherit the report channel, and loopback, AF_UNIX, the own hostname and `@pytest.mark.network`
+(incl. its module fixtures) pass. Marked `slow` (nested pytest runs). Origin: two field projects
+(2026-12-11) — review/GO re-runs of the deliverer's suite caught 0 defects at ~3-5x cost per item,
+a gate log lost its summary to `-q`+`-q`, and a placeholder key silently routed every run to a
+remote catalog (~20 min/run); every false-reuse case here came from three adversarial verifier
+rounds (seven). KIT-OWNED.
+
 `test_keel_team_addresses.py` — the identity→address resolver (20 cases: healthy lane · closed
 window · reverted display name flagged as NAME_MISMATCH not death · one session-id in two windows ·
 unregistered live session · per-identity aggregation so a stale dead row beside a live one stays

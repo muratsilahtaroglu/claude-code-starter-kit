@@ -20,8 +20,27 @@ is added. Months later, "why did we even write this test?" must have an answer.
 
 **Results — every run leaves a dated trace.**
 - `make test` auto-logs each run (pass AND fail) to `reports/tests/<YYYY-MM-DD>/<HHMMSS>-pytest.log`,
-  stamped with commit + branch. Raw logs are git-ignored — a local "what ran when" history. Direct
-  `pytest` calls don't log; run through `make test`.
+  stamped with commit + branch + input/env fingerprints, and ends with a trailer the WRAPPER writes
+  (`# keel-receipt: GREEN|NOT GREEN · rc · counts · duration`) — counts come from junit, so a `-q`
+  config can't blank the summary. Raw logs are git-ignored — a local "what ran when" history. Direct
+  `pytest` calls don't log; run through `make test` (`SEL="…"` narrows it).
+- **Read a run, don't repeat it.** Each `make test` also leaves a RECEIPT keyed by (1) the content of
+  the test inputs, (2) the files the run actually READ — recorded by the `keel_readset` plugin, so
+  imported code and data read by path count wherever they live — and (3) a secret-less fingerprint
+  of the env, the full pytest command, the interpreter and its installed packages.
+  `make test-check SEL="…"` recomputes all three from the tree in front of you and answers REUSE (a
+  green run of exactly this exists — read its log) or RUN. `make test` itself never reuses: it is
+  the gate and always runs fresh. A run where nothing PASSED is never evidence. Inputs default to
+  `src/ tests/ config/ requirements/` + pytest config + `.env.example`; list your own in
+  `.claude/keel-test-inputs` (`+path` also takes git-ignored files). Tests whose data arrives some
+  other way (a subprocess, a remote store) carry `@pytest.mark.external_input`: `check` names them
+  and the command — the reviewer runs those. Run pytest through the environment's own python
+  (`PYTEST="<venv>/bin/python -m pytest"`); behind poetry/uv wrappers nothing can be reused. An
+  owner "ship without tests" goes on record with
+  `.claude/test-receipt.py waive --by owner --quote "…"` and stays open until a green gate run.
+- **No network in tests.** `make test` loads `keel_netguard`: a non-loopback connect or DNS lookup
+  fails the test even if the code swallowed the error and fell back. A test that needs the network
+  says so with `@pytest.mark.network`.
 - Phase ends get a **committed** summary — `reports/tests/<YYYY-MM-DD>-phase<N>.md`, written at
   `/keel-phase-review`: suites run, pass/fail counts, what was verified. The durable, greppable
   record of which tests backed which phase.

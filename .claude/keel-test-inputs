@@ -1,0 +1,11 @@
+# Inputs whose content keys a test receipt (.claude/test-receipt.py) — one git pathspec per line,
+# `!path` excludes. PROJECT-OWNED (/keel-update never overwrites it); without this file the tool uses
+# src/ tests/ config/ requirements/ pyproject.toml setup.cfg pytest.ini tox.ini conftest.py .env.example.
+# Include everything a test READS (prompt files, fixtures, data read by path); leave out what changes
+# all day without affecting tests (scratch, reports, data written by agents) — or no receipt ever matches.
+#
+# The kit's own tests read the whole scaffold (hooks, skills, rules, docs, memory templates):
+.
+!reports
+!scratch
+!research

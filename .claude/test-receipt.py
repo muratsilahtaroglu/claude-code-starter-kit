@@ -1,0 +1,926 @@
+#!/usr/bin/env python3
+"""test-receipt.py — run a test selection ONCE; let review READ that run instead of repeating it.
+
+Measured on two field projects: re-running the deliverer's own suite at review/GO caught 0
+defects, while it was the dominant cost (one item ran its suite 3-5x, ~2.5 h). The defects were
+caught by independent PROBES on unseen inputs and by the full suite at the gate. A written "run it
+once" rule had already drifted back to 3-5x, so this is a mechanism, not a rule.
+
+  run    Run pytest FRESH (always — this is also the gate). Log to reports/tests/<date>/<time>-pytest.log
+         with a trailer the WRAPPER writes (rc · counts from junit · duration — never parsed from
+         pytest's own output, so `-q`/`-qq` can't blank it), and write a receipt keyed by
+         INPUT fingerprint + ENV fingerprint + the full pytest command + network mode.
+  check  RECOMPUTE both fingerprints from the tree in front of you and print REUSE (exit 0: names the
+         green receipt + its log) or RUN (exit 1: says what differs). The receipt's verdict is only
+         believed when the log it names still ends with the wrapper's GREEN trailer for that receipt.
+  waive  Record an owner waiver ("ship without tests"); check/status show it until a fresh green run
+         of the gate selection settles it.
+  status Open waivers + the newest receipts.
+
+WHAT A RECEIPT IS KEYED BY — three layers:
+  1. INPUT fingerprint: content of every file `git ls-files -c -o --exclude-standard` lists under the
+     test-relevant paths (tracked AND untracked-not-ignored, so uncommitted edits — and NEW test
+     files — count), plus the paths the command names. Default: src/ tests/ +config/ requirements/
+     pyproject.toml setup.cfg pytest.ini tox.ini conftest.py .env.example; a project lists its own in
+     `.claude/keel-test-inputs` (one git pathspec per line; `!path` excludes; `+path` ALSO takes
+     git-IGNORED files under it, e.g. config/local.yaml). Scratch, reports and data stay OUT here.
+  2. READ SET: what the run actually read, recorded by the `keel_readset` plugin (an audit hook on
+     `open` + every imported module's source + folders listed while tests ran). `check` re-hashes
+     exactly those files. This is the layer that covers the OPEN class — flat layouts, `pythonpath`
+     settings, editable installs, helpers one package up, data read by path — which no input list
+     can enumerate (three adversarial rounds kept finding the next unlisted path). Not seen: reads
+     by subprocesses, stdlib/site-packages (covered by 3).
+  3. ENV fingerprint (secret-less): keys in .env.example + ENV + pytest/python knobs
+     (PYTEST_ADDOPTS, PYTHONPATH, …) + $KEEL_TEST_ENV_KEYS — secret-named keys as unset/empty/set,
+     others as a short hash with any `user:pass@` stripped; `.env` and secret-named files as
+     size+mtime only (never read); the full pytest command; the interpreter (venv path kept) and its
+     installed distributions incl. the user site. An interpreter hidden behind a wrapper
+     (poetry/uv run, a `#!/bin/sh` script) cannot be identified → `check` refuses to reuse.
+
+Trust model: a receipt is evidence written by the wrapper, cross-checked against its log — not a
+signature. A deliberate forgery of both is out of scope (that is misconduct, not drift).
+Tests that read data OUTSIDE everything above (via a subprocess, a remote store) cannot be covered:
+mark them `@pytest.mark.external_input`; `check` names them and the command — the reviewer runs them.
+Receipts live in the git COMMON dir (shared by every worktree of the repo), never in the tree.
+Python 3.8 compatible, stdlib only.
+"""
+import argparse
+import datetime as _dt
+import glob
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET  # noqa: S405 — parses the junit file pytest just wrote, locally
+
+VERSION = 2
+DEFAULT_INPUTS = ["src", "tests", "+config", "requirements", "pyproject.toml", "setup.cfg",
+                  "pytest.ini", "tox.ini", "conftest.py", ".env.example"]
+DEFAULT_SELECTION = ["tests"]
+BUILTIN_ENV = ["ENV", "PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+               "PYTHONPATH", "PYTHONHASHSEED", "PYTHONDONTWRITEBYTECODE", "PYTHONWARNINGS",
+               "PYTHONSAFEPATH", "PYTHONUTF8", "VIRTUAL_ENV", "CONDA_PREFIX", "TZ", "LANG", "LC_ALL"]
+SECRET_TOKENS = {"KEY", "APIKEY", "SECRETKEY", "ACCESSKEY", "PRIVATEKEY", "TOKEN", "SECRET",
+                 "SECRETS", "PASSWORD", "PASSWD", "PASS", "PWD", "PW", "CREDENTIAL", "CREDENTIALS",
+                 "PRIVATE", "COOKIE", "DSN", "SALT", "PASSPHRASE"}
+SECRET_FILE = re.compile(r"(^|[._-])(env|secrets?|credentials?|passw(or)?d|token|private)([._-]|$)"
+                         r"|\.(key|pem|p12|pfx)$", re.I)
+NOISE_ARG = re.compile(r"^(-q+|-v+|-s|--tb=.*|--color=.*|--durations(=.*)?|--durations-min=.*|"
+                       r"-r[a-zA-Z]*|--no-header|--capture=.*|-x|--exitfirst)$")
+USERINFO = re.compile(r"(//)[^/@\s]*@")
+CACHE_DIRS = ("__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".hypothesis", ".keel")
+KEEP_RECEIPTS = 300
+KEEP_READSETS = 50  # a read set can be MBs on a big repo; older receipts simply stop being reusable
+EXTERNAL_MARK = "external_input"
+TRAILER = "# keel-receipt:"
+
+
+def say(text=""):
+    """Write UTF-8 bytes whatever the terminal's encoding — an ASCII stdout must not turn a green
+    gate into exit 1 (field: PYTHONIOENCODING=ascii + a `·` in the trailer)."""
+    buf = getattr(sys.stdout, "buffer", None)
+    if buf is None:
+        sys.stdout.write(text + "\n")
+    else:
+        buf.write((text + "\n").encode("utf-8", "replace"))
+        buf.flush()
+
+
+# ---------------------------------------------------------------- git + paths
+def _git_bytes(root, *args):
+    try:
+        out = subprocess.run(["git", "-C", root] + list(args), stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return out.stdout
+
+
+def _git(root, *args):
+    out = _git_bytes(root, *args)
+    return None if out is None else out.decode("utf-8", "replace")
+
+
+def repo_root(start="."):
+    top = _git(start, "rev-parse", "--show-toplevel")
+    return top.strip() if top else os.path.abspath(start)
+
+
+def store_dir(root):
+    common = _git(root, "rev-parse", "--git-common-dir")
+    if common:
+        common = common.strip()
+        if not os.path.isabs(common):
+            common = os.path.join(root, common)
+        return os.path.join(common, "keel", "test-receipts")
+    return os.path.join(root, ".keel", "test-receipts")
+
+
+def input_specs(root):
+    p = os.path.join(root, ".claude", "keel-test-inputs")
+    if not os.path.isfile(p):
+        return list(DEFAULT_INPUTS)
+    specs = []
+    with open(p, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.split("#", 1)[0].strip()
+            if line:
+                specs.append(line)
+    return specs
+
+
+def _is_cache(rel):
+    """Caches the run itself writes are never inputs — even where .gitignore forgot them,
+    or every run would poison its own receipt ("inputs changed during the run")."""
+    parts = rel.replace(os.sep, "/").split("/")
+    return any(p in CACHE_DIRS for p in parts) or rel.endswith((".pyc", ".pyo"))
+
+
+def _excluded(rel, exc):
+    r = rel.replace(os.sep, "/")
+    return any(r == e.rstrip("/") or r.startswith(e.rstrip("/") + "/") for e in exc)
+
+
+def _walk(root, spec, exc):
+    base = os.path.join(root, spec)
+    if os.path.isfile(base) or os.path.islink(base):
+        cands = [base]
+    else:
+        cands = []
+        seen = set()
+        for dp, dns, fns in os.walk(base, followlinks=True):
+            real = os.path.realpath(dp)
+            if real in seen:  # a symlink loop (`tests/loop -> ..`)
+                dns[:] = []
+                continue
+            seen.add(real)
+            dns[:] = [d for d in dns if d not in CACHE_DIRS + (".git",)]
+            cands += [os.path.join(dp, f) for f in fns]
+    out = []
+    for c in cands:
+        rel = os.path.relpath(c, root)
+        if not _is_cache(rel) and not _excluded(rel, exc):
+            out.append(rel)
+    return out
+
+
+def _outside(root, spec):
+    full = os.path.normpath(os.path.join(root, spec))
+    return not (full + os.sep).startswith(os.path.normpath(root) + os.sep)
+
+
+def list_inputs(root, specs, walked=None):
+    """Relative paths (str, surrogate-escaped for non-UTF-8 names) + a note when git was unusable.
+    `walked` (a set, optional) receives the files git did NOT vouch for — ignored files under `+`
+    paths and anything outside the repo; only those get the secret-name stat-only treatment."""
+    walked = set() if walked is None else walked
+    inc = [s.lstrip("+") for s in specs if not s.startswith("!")]
+    ignored_too = [s[1:] for s in specs if s.startswith("+")]
+    exc = [s[1:] for s in specs if s.startswith("!")]
+    if not inc:
+        return [], ""
+    present = [s for s in inc if os.path.lexists(os.path.join(root, s))]
+    outside = [s for s in present if _outside(root, s)]
+    present = [s for s in present if s not in outside]
+    files = set()
+    note = ""
+    for s in outside:  # a config/test named outside the repo (`--config-file=/abs/x.ini`)
+        got = _walk(root, s, [])
+        files.update(got)
+        walked.update(got)
+    if present:
+        pathspec = present + [":(exclude)" + e for e in exc]
+        out = _git_bytes(root, "ls-files", "-z", "-c", "-o", "--exclude-standard", "--", *pathspec)
+        if out is None:
+            note = "git unusable here — walked the files instead (ignored files included)"
+            for s in present:
+                got = _walk(root, s, exc)
+                files.update(got)
+                walked.update(got)
+        else:
+            files.update(os.fsdecode(f) for f in out.split(b"\0") if f)
+    tracked = set(files) - walked
+    for s in ignored_too:  # `+path`: ignored files too — walk the filesystem
+        if os.path.lexists(os.path.join(root, s)):
+            got = _walk(root, s, exc)
+            files.update(got)
+            walked.update(g for g in got if g not in tracked)
+    return sorted(f for f in files if not _is_cache(f)), note
+
+
+def _file_digest(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _entry_digest(root, rel, depth=0, walked=()):
+    p = os.path.join(root, rel)
+    name = os.path.basename(rel)
+    if rel in walked and SECRET_FILE.search(name) and os.path.isfile(p) and name != ".env.example":
+        st = os.stat(p)  # a secret-named file: stat only, content never read
+        return "secret-stat:%d:%d" % (st.st_size, st.st_mtime_ns)
+    prefix = ""
+    if os.path.islink(p):
+        prefix = "link:" + os.readlink(p) + ":"
+    if os.path.isfile(p):
+        try:
+            return prefix + _file_digest(p)
+        except OSError:
+            return prefix + "unreadable"
+    if os.path.isdir(p) and depth < 3:  # a submodule (gitlink) or a symlinked directory
+        head = (_git(p, "rev-parse", "HEAD") or "").strip()
+        files, _ = list_inputs(p, ["."])
+        h = hashlib.sha256(head.encode())
+        for f in files:
+            h.update(os.fsencode(f) + b"\0" + _entry_digest(p, f, depth + 1).encode() + b"\n")
+        return prefix + "dir:" + h.hexdigest()
+    return prefix + "missing"
+
+
+def fingerprint_inputs(root, specs=None):
+    walked = set()
+    files, note = list_inputs(root, specs if specs is not None else input_specs(root), walked)
+    h = hashlib.sha256()
+    external = False
+    for rel in files:
+        digest = _entry_digest(root, rel, walked=walked)
+        h.update(os.fsencode(rel) + b"\0" + digest.encode() + b"\n")
+        if not external and rel.endswith((".py", ".ini", ".toml", ".cfg")):
+            try:
+                with open(os.path.join(root, rel), "rb") as fh:
+                    external = EXTERNAL_MARK.encode() in fh.read()
+            except OSError:
+                pass
+    return {"fp": h.hexdigest(), "files": len(files), "note": note, "external": external}
+
+
+def input_fingerprint(root, specs=None):
+    r = fingerprint_inputs(root, specs)
+    return r["fp"], r["files"]
+
+
+# ---------------------------------------------------------------- environment
+def is_secret_key(key):
+    toks = [t for t in re.split(r"[^A-Za-z0-9]+", key.upper()) if t]
+    return any(t in SECRET_TOKENS for t in toks)
+
+
+def env_keys(root, environ):
+    keys = set(BUILTIN_ENV)
+    p = os.path.join(root, ".env.example")
+    if os.path.isfile(p):
+        with open(p, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                m = re.match(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=", line)
+                if m:
+                    keys.add(m.group(1))
+    keys.update(k for k in re.split(r"[\s,]+", environ.get("KEEL_TEST_ENV_KEYS", "")) if k)
+    return sorted(keys)
+
+
+def python_of(pytest_cmd):
+    """The interpreter that will run pytest — path NOT realpath'd (a venv's bin/python resolves
+    to the base interpreter and every venv would look the same)."""
+    if not pytest_cmd:
+        return None
+    if os.path.basename(pytest_cmd[0]) == "env":
+        rest = [a for a in pytest_cmd[1:] if not a.startswith("-") and "=" not in a]
+        return python_of(rest)
+    exe = shutil.which(pytest_cmd[0])
+    if not exe:
+        return None
+    exe = os.path.abspath(exe)
+    if os.path.basename(exe).startswith("python"):
+        return exe
+    try:
+        with open(exe, "rb") as fh:
+            head = fh.read(256)
+    except OSError:
+        return None
+    if not head.startswith(b"#!"):
+        return None
+    parts = head[2:].split(b"\n", 1)[0].decode("utf-8", "replace").split()
+    if parts and os.path.basename(parts[0]) == "env":
+        parts = [p for p in parts[1:] if not p.startswith("-")]
+        parts = [shutil.which(parts[0]) or parts[0]] if parts else []
+    # only a PYTHON shebang names the interpreter; `#!/bin/sh` wrappers hide it → unresolved
+    if parts and os.path.basename(parts[0]).startswith("python"):
+        return parts[0]
+    return None
+
+
+_PROBE = ("import sys, site\ntry:\n    import importlib.metadata as m\nexcept ImportError:\n    m = None\n"
+          "print(sys.version.split()[0], sys.prefix, site.ENABLE_USER_SITE, sys.path)\n"
+          "ds = sorted(set('%s==%s' % ((d.metadata['Name'] or '?').lower(), d.version)"
+          " for d in m.distributions())) if m else []\nprint(' '.join(ds))\n")
+
+
+def packages_fingerprint(py, cwd=None):
+    if not py:
+        return "unresolved"
+    try:
+        # NOT -I: isolated mode hides the user site (~/.local), where pytest itself often lives;
+        # a NEUTRAL cwd, so a repo-root email.py/csv.py cannot shadow the stdlib in the probe
+        out = subprocess.run([py, "-c", _PROBE], cwd=cwd, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, timeout=60, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return "unprobed"
+    return hashlib.sha256(out).hexdigest()[:16]
+
+
+def env_fingerprint(root, environ, pytest_cmd, probe_packages=True):
+    detail = {}
+    for k in env_keys(root, environ):
+        v = environ.get(k)
+        if v is None:
+            detail[k] = "unset"
+        elif is_secret_key(k):
+            detail[k] = "set" if v else "empty"
+        else:
+            clean = USERINFO.sub(r"\1<userinfo>@", v)
+            detail[k] = "sha:" + hashlib.sha256(clean.encode("utf-8", "surrogateescape")).hexdigest()[:12]
+    dotenv = os.path.join(root, ".env")
+    if os.path.exists(dotenv):
+        st = os.stat(dotenv)  # stat only — the content is never read
+        detail[".env"] = "stat:%d:%d" % (st.st_size, st.st_mtime_ns)
+    py = python_of(pytest_cmd)
+    detail["<pytest-command>"] = " ".join(pytest_cmd)
+    detail["<python>"] = py or "unresolved"
+    if probe_packages:
+        detail["<packages>"] = packages_fingerprint(py, tempfile.gettempdir())
+    blob = json.dumps(detail, sort_keys=True).encode()
+    return hashlib.sha256(blob).hexdigest(), detail
+
+
+# ---------------------------------------------------------------- selection
+def normalize_selection(root, args):
+    out = []
+    for a in args:
+        if NOISE_ARG.match(a):
+            continue
+        if not a.startswith("-") and os.path.exists(os.path.join(root, a.split("::", 1)[0])):
+            head, sep, tail = a.partition("::")
+            a = os.path.normpath(head) + sep + tail
+        out.append(a)
+    return out or list(DEFAULT_SELECTION)
+
+
+def _paths_named(root, args):
+    """Paths the command names: bare positional paths INSIDE the repo (files or test dirs — a new
+    test file in a selected dir must count), and FILES given as option values (`--config-file=x`,
+    `-c x`, in or outside the repo). Option-valued DIRECTORIES (`--rootdir`, `--basetemp`) are never
+    walked. Everything a test imports or reads is covered by the run's recorded read set instead."""
+    found = []
+    prev_opt = False
+    for a in args:
+        if a.startswith("-"):
+            if "=" in a:
+                cand = a.split("=", 1)[1]
+                full = os.path.normpath(os.path.join(root, cand))
+                if cand and os.path.isfile(full):
+                    found.append(os.path.relpath(full, root))
+            prev_opt = "=" not in a
+            continue
+        cand = a.split("::", 1)[0]
+        full = os.path.normpath(os.path.join(root, cand))
+        inside = (full + os.sep).startswith(os.path.normpath(root) + os.sep)
+        if os.path.isfile(full) and (inside or prev_opt):
+            found.append(os.path.relpath(full, root))
+        elif os.path.isdir(full) and inside and not prev_opt and full != os.path.normpath(root):
+            found.append(os.path.relpath(full, root))
+        prev_opt = False
+    return found
+
+
+def selection_specs(root, args):
+    """The configured inputs PLUS the paths the command names (see _paths_named)."""
+    return input_specs(root) + _paths_named(root, args)
+
+
+# ---------------------------------------------------------------- read set
+def _key_path(root, p):
+    r = os.path.realpath(root)
+    rp = os.path.abspath(p)
+    return os.path.relpath(rp, r) if (rp + os.sep).startswith(r + os.sep) else rp
+
+
+def _abs(root, key):
+    return key if os.path.isabs(key) else os.path.join(os.path.realpath(root), key)
+
+
+def file_state(path):
+    name = os.path.basename(path)
+    try:
+        if SECRET_FILE.search(name) and name != ".env.example":
+            st = os.stat(path)  # e.g. a test that loads .env: stat only, content never read
+            return "secret-stat:%d:%d" % (st.st_size, st.st_mtime_ns)
+        return _file_digest(path)
+    except OSError:
+        return "missing"
+
+
+def dir_state(path):
+    try:
+        names = sorted(n for n in os.listdir(path)  # caches the run itself creates don't count
+                       if n not in CACHE_DIRS and not n.endswith((".pyc", ".pyo")))
+    except OSError:
+        return "missing"
+    return hashlib.sha256("\0".join(names).encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def _merge_token(out, key, tok):
+    """Every process's first-access token is kept (xdist workers read at different times): the
+    run counts as changed-mid-run if ANY of them differs from the state after the run."""
+    out.setdefault(key, set())
+    if tok:
+        out[key].add(tok)
+
+
+def read_channel(chan):
+    files, dirs, hits, seen_reads, early = {}, {}, [], False, set()
+    for p in glob.glob(os.path.join(chan, "reads-*.txt")):
+        seen_reads = True
+        with open(p, encoding="utf-8", errors="surrogateescape") as fh:
+            for line in fh:
+                parts = line.rstrip("\n").split("\t")
+                if parts[0] == "P" and len(parts) >= 2:  # project code loaded before arming
+                    early.add(parts[1])
+                elif parts[0] in ("F", "D") and len(parts) >= 2:
+                    _merge_token(files if parts[0] == "F" else dirs, parts[1],
+                                 parts[2] if len(parts) > 2 else "")
+    for p in glob.glob(os.path.join(chan, "hits-*.txt")):
+        with open(p, encoding="utf-8", errors="replace") as fh:
+            hits += [ln.strip() for ln in fh if ln.strip()]
+    return (files, dirs) if seen_reads else None, hits, sorted(early)
+
+
+def _stat_now(p):
+    try:
+        st = os.stat(p)
+    except OSError:
+        return "missing"
+    return "%d:%d" % (st.st_size, st.st_mtime_ns)
+
+
+def changed_during_run(files, dirs=None, kept_dirs=None):
+    """Read-set entries whose state differs from what the run saw AT FIRST ACCESS — hashing after
+    the run would otherwise record content the tests never saw (another agent edits a file or
+    drops a case file into a listed dir mid-run). files/dirs: path → set of first-access tokens;
+    kept_dirs: the listings the receipt keeps (covered-by-inputs dirs are the input fp's job)."""
+    out = [p for p, toks in files.items() if any(_stat_now(p) != t for t in toks)]
+    for d, toks in (dirs or {}).items():
+        if kept_dirs is not None and d not in kept_dirs:
+            continue
+        now = dir_state(d)
+        if any(now != t for t in toks):
+            out.append(d)
+    return sorted(out)
+
+
+def _covered_by_inputs(root, d, specs):
+    """A directory whose listing the configured inputs already cover (new files there change the
+    input fingerprint) — e.g. the rootdir and test dirs pytest lists while collecting."""
+    rel = _key_path(root, d)
+    if os.path.isabs(rel):
+        return False
+    if rel == ".":
+        return True
+    rel = rel.replace(os.sep, "/")
+    inc = [x.lstrip("+").rstrip("/") for x in specs if not x.startswith("!")]
+    exc = [x[1:].rstrip("/") for x in specs if x.startswith("!")]
+    under = lambda base: base in (".", "") or rel == base or rel.startswith(base + "/")  # noqa: E731
+    return any(under(b) for b in inc) and not any(under(e) for e in exc)
+
+
+def read_set_state(root, files, dirs, skip_prefixes=(), specs=()):
+    out_f, out_d = {}, {}
+    for p in sorted(files):
+        if any(os.path.abspath(p).startswith(s) for s in skip_prefixes):
+            continue
+        out_f[_key_path(root, p)] = file_state(p)
+    for d in sorted(dirs):
+        if any(os.path.abspath(d).startswith(s) for s in skip_prefixes):
+            continue
+        if _covered_by_inputs(root, d, specs):
+            continue
+        out_d[_key_path(root, d)] = dir_state(d)
+    return out_f, out_d
+
+
+def load_read_set(rec):
+    side = rec.get("_file", "")[:-5] + ".reads.json"
+    try:
+        with open(side, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def read_set_drift(root, rec):
+    """Paths the recorded run read whose content (or listing) differs now; None = no read set."""
+    side = load_read_set(rec)
+    if side is None:
+        return None
+    rec = side
+    changed = []
+    for key, st in sorted((rec.get("reads") or {}).items()):
+        if file_state(_abs(root, key)) != st:
+            changed.append(key)
+    for key, st in sorted((rec.get("read_dirs") or {}).items()):
+        if dir_state(_abs(root, key)) != st:
+            changed.append(key + "/")
+    return changed
+
+
+# ---------------------------------------------------------------- receipts
+def parse_junit(path):
+    try:
+        tree = ET.parse(path)  # noqa: S314 — our own pytest output, not untrusted input
+    except (OSError, ET.ParseError):
+        return None
+    root = tree.getroot()
+    suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
+    c = {"tests": 0, "failed": 0, "errors": 0, "skipped": 0}
+    for s in suites:
+        c["tests"] += int(s.get("tests", 0))
+        c["failed"] += int(s.get("failures", 0))
+        c["errors"] += int(s.get("errors", 0))
+        c["skipped"] += int(s.get("skipped", 0))
+    c["passed"] = c["tests"] - c["failed"] - c["errors"] - c["skipped"]
+    return c
+
+
+def is_green(r):
+    return (r.get("kind") == "run" and r.get("rc") == 0 and not r.get("inputs_changed_during_run")
+            and not r.get("network_attempts_outside_tests")
+            and r.get("passed", 0) > 0 and r.get("failed", 1) == 0 and r.get("errors", 1) == 0)
+
+
+def log_vouches(r):
+    """The receipt's verdict counts only if the log it names ends with the wrapper's GREEN trailer
+    naming THIS receipt file — a hand-written receipt pointing at nothing is not evidence."""
+    log = r.get("log_abs") or ""
+    if not os.path.isfile(log):
+        return False
+    try:
+        with open(log, "rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 4096))
+            tail = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return False
+    lines = [ln for ln in tail.splitlines() if ln.startswith(TRAILER)]
+    return bool(lines) and lines[-1].startswith(TRAILER + " GREEN ") and os.path.basename(r.get("_file", "?")) in lines[-1]
+
+
+def load_records(store):
+    recs = []
+    for p in glob.glob(os.path.join(store, "*.json")):
+        if p.endswith(".reads.json"):
+            continue
+        try:
+            with open(p, encoding="utf-8") as fh:
+                r = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        r["_file"] = p
+        recs.append(r)
+    recs.sort(key=lambda r: (r.get("created", ""), r["_file"]))
+    return recs
+
+
+def _write_record(store, rec, stem):
+    os.makedirs(store, exist_ok=True)
+    n = 0
+    while True:
+        path = os.path.join(store, stem + ("" if n == 0 else "-%d" % n) + ".json")
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            break
+        except FileExistsError:
+            n += 1
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(rec, fh, indent=1, sort_keys=True)
+    runs = sorted(p for p in glob.glob(os.path.join(store, "run-*.json")) if not p.endswith(".reads.json"))
+    for old in runs[:-KEEP_RECEIPTS]:
+        try:
+            os.remove(old)
+        except OSError:
+            pass
+    return path
+
+
+def open_waivers(recs, gate_key):
+    last_gate = max((r.get("created", "") for r in recs
+                     if is_green(r) and r.get("selection_key") == gate_key), default="")
+    return [r for r in recs if r.get("kind") == "waiver" and r.get("created", "") > last_gate]
+
+
+def _now():
+    return _dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S.%f")
+
+
+def _key(sel):
+    return json.dumps(sel)
+
+
+def _context(args):
+    root = repo_root(args.root)
+    pytest_cmd = shlex.split(args.pytest)
+    raw = list(args.selection or DEFAULT_SELECTION)
+    sel = normalize_selection(root, raw)
+    specs = selection_specs(root, raw + pytest_cmd[1:])
+    inputs = fingerprint_inputs(root, specs)
+    env_fp, env_detail = env_fingerprint(root, os.environ, pytest_cmd)
+    return root, pytest_cmd, raw, sel, specs, inputs, env_fp, env_detail
+
+
+def count_external(root, pytest_cmd, raw):
+    """How many selected tests carry the external_input mark — asked of pytest itself (a text
+    match alone also fires on files that merely MENTION the marker). -1 = could not tell."""
+    cmd = list(pytest_cmd) + raw + ["--collect-only", "-q", "-m", EXTERNAL_MARK, "-p", "no:cacheprovider"]
+    try:
+        out = subprocess.run(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             timeout=600, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return -1
+    if out.returncode not in (0, 5):  # 5 = nothing selected
+        return -1
+    return sum(1 for ln in out.stdout.decode("utf-8", "replace").splitlines() if "::" in ln)
+
+
+def _open_log(logdir):
+    stamp = time.strftime("%H%M%S")
+    n = 0
+    while True:
+        log = os.path.join(logdir, stamp + ("" if n == 0 else "-%d" % n) + "-pytest.log")
+        try:
+            return log, os.fdopen(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644),
+                                  "w", encoding="utf-8")
+        except FileExistsError:
+            n += 1
+
+
+# ---------------------------------------------------------------- commands
+def cmd_run(args):
+    root, pytest_cmd, raw, sel, specs, inputs, env_fp, env_detail = _context(args)
+    network = "allowed" if args.allow_network else "blocked"
+    logdir = os.path.join(root, "reports", "tests", _dt.date.today().isoformat())
+    os.makedirs(logdir, exist_ok=True)
+    log, lf = _open_log(logdir)
+    store = store_dir(root)
+    os.makedirs(store, exist_ok=True)
+    junit = os.path.join(store, ".junit-%d-%s.xml" % (os.getpid(), time.strftime("%H%M%S")))
+    commit = (_git(root, "rev-parse", "--short", "HEAD") or "none").strip()
+    branch = (_git(root, "branch", "--show-current") or "").strip() or "none"
+    cmd = list(pytest_cmd) + raw + ["--junitxml", junit]
+    env = dict(os.environ)
+    chan = junit[:-4] + ".chan"
+    plugdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pytest_plugins")
+    env["PYTHONPATH"] = plugdir + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    cmd += ["-p", "keel_readset", "-o", "keel_readset_dir=" + chan]
+    if not args.allow_network:
+        cmd += ["-p", "keel_netguard", "-o", "keel_netguard_dir=" + chan]
+    with lf:
+        lf.write("# test run %s · commit %s · branch %s · inputs %s (%d files) · env %s · network %s\n"
+                 % (time.strftime("%F %T"), commit, branch, inputs["fp"][:12], inputs["files"],
+                    env_fp[:12], network))
+        lf.write("# command: %s\n" % " ".join(shlex.quote(c) for c in cmd))
+        if inputs["note"]:
+            lf.write("# note: %s\n" % inputs["note"])
+        lf.flush()
+        t0 = time.time()
+        try:
+            proc = subprocess.Popen(cmd, cwd=root, env=env, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT)
+        except OSError as e:
+            lf.write("%s could not start pytest: %s\n" % (TRAILER, e))
+            say("test-receipt: could not start %r: %s" % (pytest_cmd, e))
+            return 127
+        out = getattr(sys.stdout, "buffer", None)
+        for line in proc.stdout:
+            if out is not None:
+                out.write(line)
+                out.flush()
+            else:
+                sys.stdout.write(line.decode("utf-8", "replace"))
+            lf.write(line.decode("utf-8", "replace"))
+        rc = proc.wait()
+        dur = time.time() - t0
+        after = fingerprint_inputs(root, specs)
+        counts = parse_junit(junit)
+        try:
+            os.remove(junit)
+        except OSError:
+            pass
+        reads, net_hits, early = read_channel(chan)
+        skip = (os.path.realpath(store) + os.sep, os.path.realpath(logdir) + os.sep)
+        rs_files, rs_dirs = (read_set_state(root, *reads, skip_prefixes=skip, specs=specs)
+                             if reads else ({}, {}))
+        mid_run = (changed_during_run(reads[0], reads[1],
+                                      {d for d in reads[1] if _key_path(root, d) in rs_dirs})
+                   if reads else [])
+        shutil.rmtree(chan, ignore_errors=True)
+        changed = after["fp"] != inputs["fp"] or bool(mid_run)
+        rec = {
+            "version": VERSION, "kind": "run", "created": _now(), "by": args.by or "",
+            "selection": sel, "selection_key": _key(sel), "input_fp": inputs["fp"],
+            "input_files": inputs["files"], "env_fp": env_fp, "env": env_detail, "network": network,
+            "rc": rc, "duration_s": round(dur, 2), "inputs_changed_during_run": changed,
+            "commit": commit, "branch": branch, "log": os.path.relpath(log, root), "log_abs": log,
+            "worktree": root, "network_attempts_outside_tests": len(net_hits),
+            "read_set": reads is not None and not early,
+            "loaded_before_read_set": [_key_path(root, p) for p in early[:20]],
+            "changed_mid_run": [_key_path(root, p) for p in mid_run[:20]],
+        }
+        rec.update(counts or {"tests": 0, "passed": 0, "failed": 0, "errors": 0, "skipped": 0})
+        rec["junit"] = counts is not None
+        path = _write_record(store, rec, "run-" + rec["created"].replace(":", ""))
+        if reads is not None and not early:  # the read set lives beside the receipt, loaded only for candidates
+            with open(path[:-5] + ".reads.json", "w", encoding="utf-8") as fh:
+                json.dump({"reads": rs_files, "read_dirs": rs_dirs}, fh)
+            for old in sorted(glob.glob(os.path.join(store, "run-*.reads.json")))[:-KEEP_READSETS]:
+                try:
+                    os.remove(old)
+                except OSError:
+                    pass
+        summary = ("rc=%d · tests=%d passed=%d failed=%d errors=%d skipped=%d · %.1fs"
+                   % (rc, rec["tests"], rec["passed"], rec["failed"], rec["errors"],
+                      rec["skipped"], dur))
+        if counts is None:
+            summary += " · NO junit (pytest died before writing it — counts unknown)"
+        elif rec["passed"] == 0 and rc == 0:
+            summary += " · NOTHING PASSED (all skipped?) — not evidence of anything"
+        if reads is None:
+            summary += " · no read set recorded (keel_readset did not report) — not reusable"
+        elif early:
+            summary += (" · %s was loaded before the read set armed (ini addopts -p?) — its "
+                        "import-time reads are unseen, not reusable" % _key_path(root, early[0]))
+        else:
+            summary += " · read set %d files, %d dirs" % (len(rs_files), len(rs_dirs))
+        if net_hits:
+            summary += " · NETWORK ATTEMPTED OUTSIDE ANY TEST (%s)" % net_hits[0][:120]
+        if mid_run:
+            summary += " · %s changed while the tests ran" % _key_path(root, mid_run[0])
+        if changed:
+            summary += " · INPUTS CHANGED DURING THE RUN — this receipt can never be reused"
+        verdict = "GREEN" if is_green(rec) else "NOT GREEN"
+        trailer = "%s %s · %s · receipt %s\n" % (TRAILER, verdict, summary, os.path.basename(path))
+        lf.write(trailer)
+    say(trailer.rstrip())
+    say("# log: %s" % os.path.relpath(log, root))
+    return rc
+
+
+def cmd_check(args):
+    root, pytest_cmd, raw, sel, _specs, inputs, env_fp, env_detail = _context(args)
+    network = "allowed" if args.allow_network else "blocked"
+    recs = load_records(store_dir(root))
+    same_sel = [r for r in recs if r.get("kind") == "run" and r.get("selection_key") == _key(sel)]
+    cand = [r for r in same_sel if r.get("input_fp") == inputs["fp"] and r.get("env_fp") == env_fp
+            and r.get("network") == network and is_green(r)]
+    vouched = [r for r in cand if log_vouches(r)]
+    match, drift = [], None
+    for r in reversed(vouched):
+        if not r.get("read_set"):
+            continue
+        d = read_set_drift(root, r)
+        if d is None:
+            continue
+        if not d:
+            match = [r]
+            break
+        drift = drift or d
+    if env_detail.get("<python>") == "unresolved" or env_detail.get("<packages>") in ("unresolved", "unprobed"):
+        say("RUN: cannot identify the interpreter/packages behind %r (a wrapper such as poetry/uv run?) "
+            "— nothing can be reused; point PYTEST at the environment's python: "
+            "PYTEST='<venv>/bin/python -m pytest'" % args.pytest)
+        return 1
+    gate_key = _key(normalize_selection(root, DEFAULT_SELECTION))
+    for w in open_waivers(recs, gate_key):
+        say("WAIVER OPEN: %s by %s — %r (%s). The next gate run is mandatory before another move."
+            % (w.get("created", "")[:16], w.get("by"), w.get("quote"), w.get("what", "")))
+    if inputs["note"]:
+        say("note: " + inputs["note"])
+    if match:
+        r = match[-1]
+        say("REUSE: green run %s by %s — %d passed, %d skipped in %.0fs (selection %s)"
+            % (r["created"][:16].replace("T", " "), r.get("by") or "?", r.get("passed", 0),
+               r.get("skipped", 0), r.get("duration_s", 0), " ".join(sel)))
+        say("  inputs+env recomputed here and identical; read the log instead of re-running: %s"
+            % r.get("log_abs"))
+        n_ext = count_external(root, pytest_cmd, raw) if inputs["external"] else 0
+        if n_ext:
+            say("  NOT covered: %s test(s) marked @%s read data outside the inputs — the reviewer "
+                "runs them: %s %s -m %s" % ("some" if n_ext < 0 else n_ext, EXTERNAL_MARK,
+                                            args.pytest, " ".join(raw), EXTERNAL_MARK))
+        return 0
+    if drift:
+        say("RUN: a matching green run exists, but files it READ changed since: %s%s"
+            % (", ".join(drift[:5]), " (+%d more)" % (len(drift) - 5) if len(drift) > 5 else ""))
+        return 1
+    if vouched:
+        say("RUN: a matching green run exists but recorded no read set — cannot prove what it ran.")
+        return 1
+    if cand:
+        say("RUN: a matching receipt exists but its log no longer vouches for it (missing, or its "
+            "trailer does not name it as GREEN): %s" % cand[-1].get("log_abs"))
+        return 1
+    if not same_sel:
+        say("RUN: no receipt for selection %s on this repo." % " ".join(sel))
+        return 1
+    last = same_sel[-1]
+    diffs = []
+    if last.get("input_fp") != inputs["fp"]:
+        diffs.append("inputs changed since it (code/tests/config/lock)")
+    if last.get("env_fp") != env_fp:
+        keys = sorted(k for k in set(env_detail) | set(last.get("env", {}))
+                      if env_detail.get(k) != last.get("env", {}).get(k))
+        diffs.append("environment differs: " + ", ".join(keys))
+    if last.get("network") != network:
+        diffs.append("network mode %s vs %s" % (last.get("network"), network))
+    if not is_green(last):
+        diffs.append("it was not green (rc=%s, passed=%s, failed=%s, errors=%s%s)"
+                     % (last.get("rc"), last.get("passed"), last.get("failed"), last.get("errors"),
+                        ", inputs changed during it" if last.get("inputs_changed_during_run") else ""))
+    say("RUN: newest receipt for this selection (%s) cannot be reused — %s."
+        % (last.get("created", "")[:16].replace("T", " "), "; ".join(diffs) or "no green match"))
+    return 1
+
+
+def cmd_waive(args):
+    root = repo_root(args.root)
+    rec = {"version": VERSION, "kind": "waiver", "created": _now(), "by": args.by,
+           "quote": args.quote, "what": args.what or "",
+           "commit": (_git(root, "rev-parse", "--short", "HEAD") or "none").strip()}
+    path = _write_record(store_dir(root), rec, "waiver-" + rec["created"].replace(":", ""))
+    say("waiver recorded (%s): the next gate run is mandatory before another move." %
+        os.path.basename(path))
+    return 0
+
+
+def cmd_status(args):
+    root = repo_root(args.root)
+    recs = load_records(store_dir(root))
+    gate_key = _key(normalize_selection(root, DEFAULT_SELECTION))
+    ws = open_waivers(recs, gate_key)
+    say("open waivers: %d" % len(ws))
+    for w in ws:
+        say("  %s by %s — %r %s" % (w["created"][:16], w.get("by"), w.get("quote"), w.get("what", "")))
+    runs = [r for r in recs if r.get("kind") == "run"][-args.last:]
+    say("newest receipts:")
+    for r in runs:
+        say("  %s %-9s %-24s passed=%-5s %6.0fs inputs %s env %s by %s"
+            % (r["created"][:16].replace("T", " "), "GREEN" if is_green(r) else "not-green",
+               " ".join(r.get("selection", []))[:24], r.get("passed"), r.get("duration_s", 0),
+               r.get("input_fp", "")[:8], r.get("env_fp", "")[:8], r.get("by") or "?"))
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="test-receipt", description=__doc__.split("\n", 1)[0])
+    ap.add_argument("--root", default=".")
+    sub = ap.add_subparsers(dest="cmd")
+    for name in ("run", "check"):
+        p = sub.add_parser(name)
+        p.add_argument("--pytest", default=os.environ.get("PYTEST", "pytest"),
+                       help="command that runs pytest (default: $PYTEST or 'pytest'); part of the key")
+        p.add_argument("--allow-network", action="store_true",
+                       help="do not load keel_netguard (recorded; never matches a blocked run)")
+        if name == "run":
+            p.add_argument("--by", default=os.environ.get("KEEL_AGENT", ""),
+                           help="who ran it (default $KEEL_AGENT)")
+        p.add_argument("selection", nargs=argparse.REMAINDER,
+                       help="pytest selection/args after --, default: tests")
+    w = sub.add_parser("waive")
+    w.add_argument("--by", required=True)
+    w.add_argument("--quote", required=True, help="the owner's words, verbatim")
+    w.add_argument("--what", default="", help="what moved without tests (e.g. a release id)")
+    s = sub.add_parser("status")
+    s.add_argument("--last", type=int, default=8)
+    args = ap.parse_args(argv)
+    if getattr(args, "selection", None) and args.selection[:1] == ["--"]:
+        args.selection = args.selection[1:]
+    if args.cmd == "run":
+        return cmd_run(args)
+    if args.cmd == "check":
+        return cmd_check(args)
+    if args.cmd == "waive":
+        return cmd_waive(args)
+    if args.cmd == "status":
+        return cmd_status(args)
+    ap.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

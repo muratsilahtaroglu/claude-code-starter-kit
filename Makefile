@@ -1,5 +1,5 @@
 SHELL := /bin/bash  # the test target needs bash (pipefail); assumed at /bin/bash like everywhere mainstream
-.PHONY: setup setup-dev tools-install lint test test-fast run lock audit team-clean team-status context-cost board board-json
+.PHONY: setup setup-dev tools-install lint test test-check test-status test-fast run lock audit team-clean team-status context-cost board board-json
 
 setup:  ## Install pinned runtime deps with hash verification
 	pip install --require-hashes -r requirements/base.lock
@@ -24,10 +24,23 @@ lint:  ## Lint + format-check with ruff (config in pyproject.toml)
 	ruff check .
 	ruff format --check .
 
-test:  ## Run the full test suite (auto-log: reports/tests/<date>/<time>-pytest.log)
-	@d="reports/tests/$$(date +%F)"; mkdir -p "$$d"; log="$$d/$$(date +%H%M%S)-pytest.log"; \
-	echo "# test run $$(date '+%F %T') · commit $$(git rev-parse --short HEAD 2>/dev/null || echo none) · branch $$(b=$$(git branch --show-current 2>/dev/null); echo $${b:-none})" >> "$$log"; \
-	set -o pipefail; pytest tests/ 2>&1 | tee -a "$$log"
+PYTEST ?= pytest
+SEL ?= tests/
+
+# `test` runs FRESH every time — it is also the gate. The wrapper writes rc · counts (from junit, not
+# pytest's -q output) · duration into the log trailer, blocks network in tests (keel_netguard) and
+# keys a receipt by inputs+env+selection. Narrow it with SEL (`make test SEL="tests/unit -k parser"`).
+# `test-check` is for review/GO: it RECOMPUTES the fingerprints, believes a receipt only while its
+# log still ends GREEN for it, and says REUSE (exit 0 — read that log) or RUN (exit 1).
+# Rationale, trust model + limits: .claude/test-receipt.py.
+test:  ## Run the suite FRESH (the gate) — log reports/tests/<date>/<time>-pytest.log + a receipt
+	@python3 .claude/test-receipt.py run --pytest "$(PYTEST)" -- $(SEL)
+
+test-check:  ## Review/GO: green run of exactly this tree+env+selection? REUSE (read its log) or RUN
+	@python3 .claude/test-receipt.py check --pytest "$(PYTEST)" -- $(SEL)
+
+test-status:  ## Open test waivers + the newest test receipts
+	@python3 .claude/test-receipt.py status
 
 test-fast:  ## Commit-time subset (seconds, not minutes) — wire it into pre-commit (see .pre-commit-config.yaml)
 	# Measured on a live project: `make test` had produced no log for 11 days and .git/hooks was

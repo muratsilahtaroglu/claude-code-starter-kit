@@ -77,6 +77,16 @@ jobs:
           pip install pytest==8.3.4
           pytest tests/unit/test_keel_hooks.py -q
 
+      - name: Test-receipt + network-guard matrix
+        run: |
+          set -euo pipefail
+          if [ ! -f tests/unit/test_keel_test_receipt.py ]; then
+            echo "No test-receipt tool in this project — skipping."
+            exit 0
+          fi
+          pip install pytest==8.3.4
+          pytest tests/unit/test_keel_test_receipt.py -q
+
       - name: Work-board matrix (/keel-board)
         run: |
           set -euo pipefail
