@@ -37,6 +37,35 @@ standard tier: input 1 · cache write 1.25 (5-minute TTL) or 2 (1-hour TTL) · c
 output 5. Check them against the current list for your models (a long-context or other tier can
 change them). The report gives SHARES of cost, never currency, and mixes models at one ratio set.
 Days for --since/--until are LOCAL dates (transcript timestamps are UTC and are converted).
+
+SPEED (wall clock, from the same transcripts — there is no duration field, so time is the GAP
+between consecutive timestamped lines, attributed to the line that ENDS it):
+  - gap ending in an assistant line → MODEL time (thinking + generating); a gap over 10 min there
+    is idle, not model time
+  - gap ending in a tool_result → TOOL time, per tool name (via tool_use id); capped at 1 h —
+    EXCEPT tools that wait on a person (AskUserQuestion, ExitPlanMode): that gap is WAITING FOR
+    THE HUMAN (field: 14 h of one orchestrator's "tool time" was its questions to the owner).
+    Not separable: a permission prompt the human answers before a Bash call runs counts as Bash
+  - gap ending in a human prompt (`origin.kind == human`) or a typed built-in command →
+    WAITING FOR THE HUMAN — not active
+  - gap ending in a peer message / task notification, or in a Monitor result → WAITING FOR A WAKE
+  - gap ending in injected context (isMeta: skill body, reminder, coordinator task) or an
+    interrupt → idle; neither ends a turn nor counts as a prompt
+  - a COMPACTION SUMMARY is a boundary: its timestamp is often backdated by hours, so neither the
+    gap into it nor the one out of it is counted; any other backdated line adds 0 and the clock
+    never runs backwards; lines replayed on resume (same uuid) count once
+  - a cron/loop wake (isMeta, `wakeupSource` / `turnOrigin: scheduled`) is a WAKE; the isMeta
+    `<local-command-caveat>` before a typed built-in (/compact) is the human acting → human wait;
+    a prompt typed while the agent works is a `queued_command` ATTACHMENT, not a user line — it
+    counts as a prompt and starts a turn, but books no wait (the agent was busy)
+  - not measured (by design): the time a /compact itself takes — the summary is a boundary
+  Active = model + tool. Response time = a human prompt → the last assistant line before the next
+  prompt, wake or boundary, minus the time the human spent answering the agent's questions and
+  the time it waited in Monitor. Sub-agent time runs IN PARALLEL with its parent, so it is reported beside the
+  main sessions, never added to them. Test time comes from the test receipts (`make test`,
+  `.git/keel/test-receipts`). Rework rounds per item are NOT measured: no project-agnostic field
+  carries a round number (one project's "R18" is a requirement, another's "r2" a round) — counting
+  them from text would be a guess.
 """
 import argparse
 import glob
@@ -44,6 +73,7 @@ import json
 import os
 import re
 import statistics
+import subprocess
 import sys
 from collections import defaultdict
 from datetime import date, datetime
@@ -171,6 +201,231 @@ def scan_session(path, since, until):
     return s
 
 
+MODEL_IDLE_S = 600   # a model gap longer than this is someone away, not generation
+TOOL_CAP_S = 3600    # a tool gap is capped here (a hung command still costs at most this much)
+HUMAN_TOOLS = ("AskUserQuestion", "ExitPlanMode")  # their "result" is a person answering
+WAIT_TOOLS = ("Monitor",)  # waits on a condition — not work
+
+
+def _epoch(ts):
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
+        return None
+
+
+def _text_of(content):
+    if isinstance(content, str):
+        return content
+    return " ".join(b.get("text", "") for b in (content or []) if isinstance(b, dict))
+
+
+def _prompt_kind(o):
+    """What a `user` line is: tool · human · command · wake · boundary · interrupt · meta."""
+    msg = o.get("message") if isinstance(o.get("message"), dict) else {}
+    content = msg.get("content")
+    if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result"
+                                         for b in content):
+        return "tool"
+    if o.get("isCompactSummary"):
+        return "boundary"  # its timestamp is often BACKDATED — never a gap end, never a prompt
+    origin = o.get("origin")
+    kind = origin.get("kind") if isinstance(origin, dict) else origin
+    if kind == "human":
+        return "human"
+    if kind in ("peer", "task-notification") or o.get("wakeupSource") \
+            or o.get("turnOrigin") == "scheduled":
+        return "wake"  # cron / loop wakes are isMeta with no origin — still a wake
+    text = _text_of(content).lstrip()
+    if text.startswith("<local-command-caveat>"):
+        return "command"  # precedes every typed built-in (/compact, /model): the human acted here
+    if o.get("isMeta") or kind is not None:
+        return "meta"  # injected context (skill body, reminder, coordinator task) — not a turn end
+    if text.startswith("[Request interrupted"):
+        return "interrupt"
+    if text.startswith("<command-name>"):
+        return "command"
+    if text.startswith("<command-message>"):
+        return "human"  # an older slash command typed by the human
+    if isinstance(content, list):  # older IDE prompts: [<ide_opened_file>…, <the prompt>]
+        text = " ".join(b.get("text", "") for b in content if isinstance(b, dict)
+                        and not str(b.get("text", "")).lstrip().startswith("<ide_")).lstrip()
+    if text and not text.startswith("<"):
+        return "human"  # older transcripts carry no origin
+    return "meta"
+
+
+def _queued_prompt(o):
+    """A prompt the human typed while the agent was busy: an attachment, not a user line."""
+    att = o.get("attachment")
+    if o.get("type") != "attachment" or not isinstance(att, dict) \
+            or att.get("type") != "queued_command" or att.get("commandMode") != "prompt":
+        return False
+    origin = att.get("origin", o.get("origin"))
+    kind = origin.get("kind") if isinstance(origin, dict) else origin
+    return kind in (None, "human")
+
+
+def scan_speed(path, since, until):
+    """One transcript → wall-clock split (seconds). See SPEED in the module docstring."""
+    sp = {"model": 0.0, "tool": 0.0, "idle": 0.0, "human_wait": 0.0, "wake_wait": 0.0,
+          "tools": defaultdict(float), "tool_calls": defaultdict(int), "prompts": 0, "responses": []}
+    names, seen = {}, set()
+    st = {"prev": None, "prompt_at": None, "last_reply": None, "asked": 0.0}
+
+    def close_turn():
+        if st["prompt_at"] is not None and st["last_reply"] is not None \
+                and st["last_reply"] >= st["prompt_at"]:
+            sp["responses"].append(max(0.0, st["last_reply"] - st["prompt_at"] - st["asked"]))
+        st["prompt_at"], st["last_reply"], st["asked"] = None, None, 0.0
+
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if '"assistant"' not in line and '"user"' not in line and "queued_command" not in line:
+                continue
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            typ = o.get("type")
+            if typ == "attachment" and _queued_prompt(o):
+                uid = o.get("uuid")
+                if uid:
+                    if uid in seen:  # replayed on resume
+                        continue
+                    seen.add(uid)
+                t = _epoch(o.get("timestamp") or "")
+                if t is not None and in_window(o.get("timestamp"), since, until):
+                    close_turn()  # the agent was busy: no wait to book, but a new turn starts
+                    sp["prompts"] += 1
+                    st["prompt_at"] = max(t, st["prev"] or t)
+                continue
+            if typ not in ("assistant", "user"):
+                continue
+            uid = o.get("uuid")
+            if uid:
+                if uid in seen:  # history replayed on resume/fork
+                    continue
+                seen.add(uid)
+            ts = o.get("timestamp")
+            t = _epoch(ts) if ts else None
+            if t is None:
+                continue
+            if not in_window(ts, since, until):
+                st["prev"] = None
+                continue
+            prev = st["prev"]
+            if prev is not None and t < prev:
+                gap, t = 0.0, prev  # a backdated line: the clock never runs backwards
+            else:
+                gap = t - prev if prev is not None else 0.0
+            msg = o.get("message") if isinstance(o.get("message"), dict) else {}
+            if typ == "assistant":
+                if msg.get("model") == "<synthetic>":
+                    continue
+                for b in msg.get("content") or []:
+                    if isinstance(b, dict) and b.get("type") == "tool_use":
+                        names[b.get("id")] = b.get("name") or "?"
+                sp["model" if gap <= MODEL_IDLE_S else "idle"] += gap
+                st["last_reply"] = t
+                st["prev"] = t
+                continue
+            kind = _prompt_kind(o)
+            if kind == "boundary":
+                close_turn()
+                st["prev"] = None  # neither this gap nor the next one is measurable
+                continue
+            if kind == "tool":
+                ids = [b.get("tool_use_id") for b in msg.get("content") or []
+                       if isinstance(b, dict) and b.get("type") == "tool_result"]
+                name = names.get(ids[0], "?") if ids else "?"
+                if name in HUMAN_TOOLS:
+                    sp["human_wait"] += gap
+                    if st["prompt_at"] is not None:
+                        st["asked"] += gap  # the human's answer is not the agent's response time
+                elif name in WAIT_TOOLS:
+                    sp["wake_wait"] += gap
+                    if st["prompt_at"] is not None:
+                        st["asked"] += gap  # waiting on a condition is not the agent responding
+                else:
+                    gap = min(gap, TOOL_CAP_S)
+                    sp["tool"] += gap
+                    sp["tools"][name] += gap
+                for i in ids:
+                    sp["tool_calls"][names.get(i, "?")] += 1
+            elif kind == "meta":
+                sp["idle"] += gap
+            else:
+                close_turn()
+                if kind == "human":
+                    sp["human_wait"] += gap
+                    sp["prompts"] += 1
+                    st["prompt_at"] = t
+                elif kind == "command":
+                    sp["human_wait"] += gap
+                elif kind == "wake":
+                    sp["wake_wait"] += gap
+                else:  # interrupt: whatever ran was cut off — not counted as work
+                    sp["idle"] += gap
+            st["prev"] = t
+    close_turn()
+    return sp
+
+
+def merge_speed(rows):
+    out = {"model": 0.0, "tool": 0.0, "idle": 0.0, "human_wait": 0.0, "wake_wait": 0.0,
+           "tools": defaultdict(float), "tool_calls": defaultdict(int), "prompts": 0, "responses": []}
+    for r in rows:
+        for key in ("model", "tool", "idle", "human_wait", "wake_wait", "prompts"):
+            out[key] += r[key]
+        out["responses"] += r["responses"]
+        for n, v in r["tools"].items():
+            out["tools"][n] += v
+        for n, v in r["tool_calls"].items():
+            out["tool_calls"][n] += v
+    return out
+
+
+def hm(sec):
+    sec = int(round(sec or 0))
+    if sec < 60:
+        return f"{sec}s"
+    if sec < 3600:
+        return f"{sec // 60}m"
+    return f"{sec // 3600}h{(sec % 3600) // 60:02d}m"
+
+
+def test_receipts(root, since, until):
+    """`make test` runs in the window, from the test receipts; None when the project has none."""
+    try:
+        common = subprocess.run(["git", "-C", root, "rev-parse", "--git-common-dir"], check=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                universal_newlines=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    store = os.path.join(root if not os.path.isabs(common) else "", common, "keel", "test-receipts")
+    paths = [p for p in glob.glob(os.path.join(store, "run-*.json")) if not p.endswith(".reads.json")]
+    if not paths:
+        return None
+    runs = []
+    for p in paths:
+        try:
+            with open(p, encoding="utf-8") as fh:
+                r = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if r.get("kind") == "run" and in_window(r.get("created"), since, until):
+            runs.append(r)
+    green = [r for r in runs if r.get("rc") == 0 and (r.get("passed") or 0) > 0
+             and not r.get("failed") and not r.get("errors")]
+    durs = [float(r.get("duration_s") or 0) for r in runs]
+    by = defaultdict(int)
+    for r in runs:
+        by[r.get("by") or "?"] += 1
+    return {"runs": len(runs), "green": len(green), "total_s": sum(durs),
+            "median_s": statistics.median(durs) if durs else 0, "by": dict(by)}
+
+
 def merge(rows):
     agg = {"sessions": 0, "calls": 0, "ctx": [], "baselines": [], "compactions": 0, "input": 0,
            "write5": 0, "write1h": 0, "read": 0, "output": 0, "instr": []}
@@ -214,19 +469,67 @@ def med(xs):
     return statistics.median(xs) if xs else None
 
 
+def speed_section(root, speed, sub_speed, since, until):
+    lines = ["## Speed — where the wall clock goes\n",
+             "Gaps between transcript timestamps, attributed to the line that ends them (see the script's "
+             "SPEED note). Active = model + tools; waiting is not active. Sub-agents run in parallel with "
+             "their parent and are shown beside it, never added; in their rows a \"prompt\" is the task the "
+             "parent handed over and its response time is how long the sub-agent took.\n",
+             "| agent | active | model | tools | top tools (time) | waiting for human | waiting for a wake "
+             "| prompts | response p50 / p90 |",
+             "|---|---|---|---|---|---|---|---|---|"]
+    for agent in sorted(set(speed) | set(sub_speed)):
+        for label, rows in ((agent, speed.get(agent, [])), (f"{agent} ↳ sub-agents", sub_speed.get(agent, []))):
+            a = merge_speed(rows)
+            act = a["model"] + a["tool"]
+            if not act:
+                continue
+            top = sorted(a["tools"].items(), key=lambda kv: -kv[1])[:3]
+            resp = a["responses"]
+            lines.append(f"| {label} | {hm(act)} | {pct(a['model'], act):.0f}% | {pct(a['tool'], act):.0f}% | "
+                         + (", ".join(f"{n} {hm(v)}" for n, v in top) or "—")
+                         + f" | {hm(a['human_wait'])} | {hm(a['wake_wait'])} | {a['prompts']} | "
+                         + (f"{hm(med(resp))} / {hm(quantile(resp, .9))}" if resp else "—") + " |")
+    allsp = merge_speed([r for rows in list(speed.values()) + list(sub_speed.values()) for r in rows])
+    if allsp["tools"]:
+        lines.append("")
+        lines.append("**Tool time, all sessions incl. sub-agents:** " + " · ".join(
+            f"{n} {hm(v)} ({allsp['tool_calls'].get(n, 0)} calls)"
+            for n, v in sorted(allsp["tools"].items(), key=lambda kv: -kv[1])[:8]) + ".")
+    tr = test_receipts(root, since, until)
+    lines.append("")
+    if tr is None:
+        lines.append("**Test runs:** no test receipts here (`make test` through `.claude/test-receipt.py` "
+                     "writes them) — test time is inside Bash tool time above, not separable.")
+    else:
+        lines.append(f"**Test runs (`make test` receipts):** {tr['runs']} run(s), {tr['green']} green, "
+                     f"{hm(tr['total_s'])} total, median {hm(tr['median_s'])} per run"
+                     + (" · by " + ", ".join(f"{b} {n}" for b, n in sorted(tr["by"].items())) if tr["by"] else "")
+                     + ". A review that reads the receipt (`make test-check` → REUSE) adds no run here.")
+    lines.append("")
+    lines.append("**Rework rounds per item:** not measured — no project-agnostic field carries a round "
+                 "number; read them per item on `/keel-board`.")
+    lines.append("")
+    return lines
+
+
 def report(root, tdir, since, until):
     ids = identity_map(root)
     files = sorted(glob.glob(os.path.join(tdir, "*.jsonl")))
     by_agent = defaultdict(list)  # main sessions
     subs = defaultdict(list)      # sub-agent runs, attributed to the parent session's agent
+    speed = defaultdict(list)
+    sub_speed = defaultdict(list)
     for f in files:
         sid = os.path.splitext(os.path.basename(f))[0]
         agent = ids.get(sid, "(no identity)")
         by_agent[agent].append(scan_session(f, since, until))
+        speed[agent].append(scan_speed(f, since, until))
         sub_files = glob.glob(os.path.join(tdir, sid, "subagents", "*.jsonl"))
         sub_files += glob.glob(os.path.join(tdir, sid, "subagents", "workflows", "*", "agent-*.jsonl"))
         for sf in sorted(sub_files):  # workflow journal.jsonl files carry no calls and are skipped
             subs[agent].append(scan_session(sf, since, until))
+            sub_speed[agent].append(scan_speed(sf, since, until))
 
     main_rows = [s for rows in by_agent.values() for s in rows]
     sub_rows = [s for rows in subs.values() for s in rows]
@@ -296,6 +599,7 @@ def report(root, tdir, since, until):
                          f"{k(quantile(a['ctx'], .9))} | {k(med(a['baselines']))} | "
                          f"{a['compactions']} | {pct(aw, wsum):.0f}% |")
     lines.append("")
+    lines += speed_section(root, speed, sub_speed, since, until)
     lines.append("## Reading it\n")
     if base_med is not None and mem_tok < 0.5 * base_med:
         lines.append(f"- **The baseline ({k(base_med)}) is mostly NOT memory files** (~{k(mem_tok)}): the rest is the "
@@ -313,9 +617,14 @@ def report(root, tdir, since, until):
     sub_share = pct(sum(weighted(merge(sub_rows))[0].values()), wsum) if sub_rows else 0.0
     lines.append(f"- Sub-agent runs: {sub_share:.0f}% of the weighted cost — they start fresh (small context) "
                  "but bill to the same account.")
+    sp = merge_speed([r for rows in speed.values() for r in rows])
+    active = sp["model"] + sp["tool"]
     head = (f"{main['calls']:,} calls (+{total['calls'] - main['calls']:,} sub-agent) · mean context {k(mean_ctx)} · "
             f"memory ~{pct(mem_tok, mean_ctx):.0f}% of it · "
-            + " · ".join(f"{n} {pct(v, wsum):.0f}%" for n, v in parts.items()))
+            + " · ".join(f"{n} {pct(v, wsum):.0f}%" for n, v in parts.items())
+            + f" · active {hm(active)} (model {pct(sp['model'], active):.0f}% · tools "
+              f"{pct(sp['tool'], active):.0f}%) · "
+            + (f"median response {hm(med(sp['responses']))}" if sp["responses"] else "no human prompts"))
     return "\n".join(lines) + "\n", head
 
 
@@ -324,7 +633,8 @@ def main(argv=None):
     ap.add_argument("--since", help="first day included, YYYY-MM-DD")
     ap.add_argument("--until", help="last day included, YYYY-MM-DD")
     ap.add_argument("--transcripts", help="transcript folder (default: derived from the project path)")
-    ap.add_argument("--root", default=ROOT, help=argparse.SUPPRESS)
+    ap.add_argument("--root", default=ROOT, help="project to measure (default: this one) — read-only; "
+                    "pair it with --out outside that project")
     ap.add_argument("--out", help="report path (default: reports/context-cost-<today>.md)")
     args = ap.parse_args(argv)
     for d in (args.since, args.until):

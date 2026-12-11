@@ -32,6 +32,7 @@ Which mechanism for what (skill vs. subagent vs. rule vs. hook vs. CLAUDE.md): `
 | `keel-tidy` | Layout hygiene — sweep stray files, attach evidence to each, then triage with approval |
 | `keel-research` | Opt-in external research → cited findings under `research/<platform>/` (`researcher` subagent) |
 | `keel-stats` | Render `.claude/ritual-log` into a visual report: which rituals actually ran, how often |
+| `keel-pulse` | How the agents WORK, this window vs the previous one: token cost, speed (active time, model vs tool time, waiting, response time), `make test` load — did the last change help? Read-only, one dated note; can measure a field project from its path without touching it |
 | `keel-board` | The HUMAN work board, on demand: product version/phase, every item with who ASSIGNED it (recorded vs inferred), who did which part, unplanned work. A snapshot (`.keel/board.json`) + a local read-only page (`make board`). Orchestrator or solo session |
 
 ## Teams (owner-only)

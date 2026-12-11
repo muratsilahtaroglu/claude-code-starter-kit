@@ -198,3 +198,173 @@ def test_workflow_sub_agents_count_and_a_sub_agent_only_window_is_not_empty(tmp_
     (wf / "journal.jsonl").write_text(json.dumps(_call("j", "2026-12-01T10:00:00Z", 99_000)) + "\n")
     text, head = cc.report(str(root), str(tdir), "2026-11-15", None)
     assert head == "0 main-session calls (+1 sub-agent)" and "Only sub-agent calls" in text
+
+
+# ---------------------------------------------------------------- speed (wall clock)
+def _ts(sec):
+    from datetime import datetime, timedelta, timezone
+    return (datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc) + timedelta(seconds=sec)).isoformat().replace("+00:00", "Z")
+
+
+def _asst(sec, tool_id=None, name="Bash", mid=None):
+    content = [{"type": "tool_use", "id": tool_id, "name": name}] if tool_id else [{"type": "text", "text": "x"}]
+    return {"type": "assistant", "timestamp": _ts(sec), "message": {"id": mid or "m%d" % sec, "content": content}}
+
+
+def _result(sec, tool_id):
+    return {"type": "user", "timestamp": _ts(sec), "toolUseResult": {},
+            "message": {"content": [{"type": "tool_result", "tool_use_id": tool_id}]}}
+
+
+def _prompt(sec, kind="human"):
+    return {"type": "user", "timestamp": _ts(sec), "origin": {"kind": kind},
+            "message": {"content": "do the thing" if kind == "human" else "<task-notification>"}}
+
+
+SPEED_SESSION = [
+    _prompt(0),                    # the human asks
+    _asst(5, tool_id="t1"),        # model 5s, calls Bash
+    _result(65, "t1"),             # Bash 60s
+    _asst(70),                     # model 5s → reply; response = 70s
+    _prompt(370),                  # waited 300s for the human
+    _asst(372),                    # model 2s; response = 2s
+    _prompt(1000, kind="peer"),    # waited 628s for a wake (not active)
+    _asst(1003),                   # model 3s
+    _asst(2203),                   # 20 min gap ending in an assistant line → idle, not model
+]
+
+
+def test_speed_attributes_each_gap_to_the_line_that_ends_it(tmp_path):
+    p = tmp_path / "s.jsonl"
+    p.write_text("\n".join(json.dumps(x) for x in SPEED_SESSION) + "\n")
+    sp = cc.scan_speed(str(p), None, None)
+    assert sp["model"] == 15 and sp["tool"] == 60
+    assert sp["tools"]["Bash"] == 60 and sp["tool_calls"]["Bash"] == 1
+    assert sp["human_wait"] == 300 and sp["wake_wait"] == 628 and sp["idle"] == 1200
+    assert sp["prompts"] == 2 and sorted(sp["responses"]) == [2, 70]
+
+
+def test_speed_section_keeps_sub_agents_beside_the_parent_and_names_unmeasured_rounds(tmp_path):
+    root, tdir = _world(tmp_path, {"s1": SPEED_SESSION + [_call("u1", _ts(5), read=1000)]})
+    sub = tdir / "s1" / "subagents"
+    sub.mkdir(parents=True)
+    (sub / "agent-x.jsonl").write_text("\n".join(json.dumps(x) for x in [
+        _prompt(10), _asst(20, tool_id="t9", name="Read"), _result(30, "t9")]) + "\n")
+    text, head = cc.report(str(root), str(tdir), None, None)
+    assert "| (no identity) | 1m | 20% | 80% | Bash 1m |" in text  # 15s model + 60s tool, sub-agent NOT added
+    assert "| (no identity) ↳ sub-agents | 20s |" in text
+    assert "Rework rounds per item:** not measured" in text
+    assert "no test receipts here" in text
+    assert "active 1m (model 20% · tools 80%)" in head
+
+
+def test_speed_reads_make_test_receipts(tmp_path):
+    import subprocess
+    root, tdir = _world(tmp_path, {"s1": [_call("u1", "2026-12-01T10:00:00Z", read=1000)]})
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    store = root / ".git" / "keel" / "test-receipts"
+    store.mkdir(parents=True)
+    for i, (rc, passed, dur) in enumerate([(0, 5, 120.0), (1, 4, 60.0)]):
+        (store / ("run-2026-12-01T10000%d.json" % i)).write_text(json.dumps({
+            "kind": "run", "created": "2026-12-01T10:00:0%dZ" % i, "rc": rc, "passed": passed,
+            "failed": 0 if rc == 0 else 1, "errors": 0, "duration_s": dur, "by": "lane-a"}))
+    (store / "run-2026-12-01T100000.reads.json").write_text("{}")  # sidecar, not a run
+    tr = cc.test_receipts(str(root), None, None)
+    assert tr["runs"] == 2 and tr["green"] == 1 and tr["total_s"] == 180 and tr["by"] == {"lane-a": 2}
+
+
+def test_a_question_to_the_human_is_waiting_not_tool_time(tmp_path):
+    p = tmp_path / "q.jsonl"
+    p.write_text("\n".join(json.dumps(x) for x in [
+        _prompt(0), _asst(4, tool_id="q1", name="AskUserQuestion"), _result(3604, "q1"), _asst(3610)]) + "\n")
+    sp = cc.scan_speed(str(p), None, None)
+    assert sp["tool"] == 0 and "AskUserQuestion" not in sp["tools"]
+    assert sp["human_wait"] == 3600 and sp["model"] == 10
+    assert sp["tool_calls"]["AskUserQuestion"] == 1
+
+
+def _user(sec, text, **extra):
+    o = {"type": "user", "timestamp": _ts(sec), "message": {"content": text}}
+    o.update(extra)
+    return o
+
+
+def _speed(tmp_path, lines):
+    p = tmp_path / "x.jsonl"
+    p.write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+    return cc.scan_speed(str(p), None, None)
+
+
+def test_a_backdated_compaction_summary_is_a_boundary_not_a_prompt(tmp_path):
+    # field: summaries stamped hours BEFORE the line above them made 66 h "responses"
+    sp = _speed(tmp_path, [
+        _prompt(0), _asst(10),
+        _user(7200, "/compact", origin={"kind": "human"}),           # the human compacts at 2 h
+        _user(-3600, "This session is being continued...", isCompactSummary=True),
+        _asst(7205), _asst(7210)])
+    assert sp["prompts"] == 2 and sp["responses"] == [10]  # /compact gets no reply before the boundary
+    assert sp["model"] == 15 and sp["idle"] == 0  # no gap into or out of the backdated summary
+    assert sp["human_wait"] == 7190
+
+
+def test_injected_meta_lines_do_not_end_a_turn_and_interrupts_are_no_prompts(tmp_path):
+    sp = _speed(tmp_path, [
+        _prompt(0, kind="human"),
+        _user(1, "Base directory for this skill: ...", isMeta=True),  # a slash command's body
+        _asst(30),
+        _user(40, "[Request interrupted by user]"),
+        _user(100, "<command-name>/model</command-name>"),
+        _asst(101)])
+    assert sp["prompts"] == 1 and sp["responses"] == [30]
+    assert sp["human_wait"] == 60 and sp["idle"] == 1 + 10
+
+
+def test_answer_time_is_not_response_time_and_monitor_is_waiting(tmp_path):
+    sp = _speed(tmp_path, [
+        _prompt(0), _asst(5, tool_id="q", name="AskUserQuestion"), _result(605, "q"),
+        _asst(610, tool_id="m", name="Monitor"), _result(910, "m"), _asst(915)])
+    assert sp["responses"] == [15]  # 915 s minus the 600 s answering and the 300 s in Monitor
+    assert sp["tool"] == 0 and sp["wake_wait"] == 300
+
+
+def test_replayed_lines_count_once_and_no_prompts_says_so(tmp_path):
+    a = dict(_asst(10), uuid="u1")
+    sp = _speed(tmp_path, [dict(_prompt(0), uuid="u0"), a, dict(_prompt(0), uuid="u0"), a])
+    assert sp["prompts"] == 1 and sp["model"] == 10
+    root, tdir = _world(tmp_path, {"s1": [_prompt(0, kind="peer"), _asst(5), _call("c1", _ts(5), read=10)]})
+    _, head = cc.report(str(root), str(tdir), None, None)
+    assert head.endswith("no human prompts")
+
+
+def test_the_clock_never_runs_backwards(tmp_path):
+    # any backdated line (not only a summary) adds 0 — the next gap is measured from the latest time
+    sp = _speed(tmp_path, [_prompt(0), _asst(100), _user(50, "x", isMeta=True), _asst(110)])
+    assert sp["model"] == 110 and sp["idle"] == 0
+
+
+def test_round_two_shapes_land_in_the_right_bucket(tmp_path):
+    sp = _speed(tmp_path, [
+        _prompt(0), _asst(10),
+        # a cron wake 2 h later: a wake, and it ends the human's turn (no 2 h "response")
+        _user(7210, "scheduled check", isMeta=True, wakeupSource="schedule_wakeup", turnOrigin="scheduled"),
+        _asst(7215),
+        # the human types /compact after thinking 60 s: the caveat line carries that wait
+        _user(7275, "<local-command-caveat>...</local-command-caveat>", isMeta=True),
+        _user(7276, "<command-name>/compact</command-name>"),
+        # an older IDE prompt: a tag block first, then the real prompt
+        {"type": "user", "timestamp": _ts(7400), "message": {"content": [
+            {"type": "text", "text": "<ide_opened_file>a.py</ide_opened_file>"},
+            {"type": "text", "text": "fix the bug"}]}},
+        _asst(7410)])
+    assert sp["wake_wait"] == 7200 and sp["idle"] == 0
+    assert sp["prompts"] == 2 and sorted(sp["responses"]) == [10, 10]
+    assert sp["human_wait"] == 60 + 1 + 124
+
+
+def test_a_prompt_typed_while_the_agent_works_is_counted(tmp_path):
+    queued = {"type": "attachment", "timestamp": _ts(50), "origin": {"kind": "human"},
+              "attachment": {"type": "queued_command", "commandMode": "prompt", "prompt": "also do y"}}
+    queued["uuid"] = "q1"
+    sp = _speed(tmp_path, [_prompt(0), _asst(5, tool_id="b"), queued, queued, _result(60, "b"), _asst(70)])
+    assert sp["prompts"] == 2  # the replayed copy counts once and sorted(sp["responses"]) == [5, 20]
+    assert sp["tool"] == 55 and sp["model"] == 15 and sp["human_wait"] == 0
