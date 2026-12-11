@@ -200,7 +200,11 @@ def collect():
     for src in _module_sources():
         if keep(src) and os.path.isfile(src) and src not in files:
             files[src] = _state["stat"].get(src, "")
-    dirs = {d: t for d, t in _state["dirs"].items() if os.path.isdir(d) and keep(d)}
+    # a dir listed while ABSENT is kept as "missing" (like a missing file): `listdir` raising made
+    # the test take its empty branch, and the dir appearing later must invalidate the receipt
+    dirs = {d: t for d, t in _state["dirs"].items()
+            if keep(d) and (os.path.isdir(d)
+                            or (t == "missing" and not (d.startswith(tmp) and not d.startswith(top))))}
     return files, dirs
 
 
@@ -245,7 +249,9 @@ def pytest_configure(config):
             _state["basetemp"] = os.path.join(tempfile.gettempdir(), "pytest-of-" + user)
     skip = _skip_prefixes()
     here = os.path.dirname(os.path.abspath(__file__)) + os.sep
-    root = _state["root"] + os.sep  # set above — an empty root would match everything
+    # the WORK TREE (set above, never empty): project code loaded early from outside a rootdir
+    # that sits below the repo (tests/pytest.ini) is still project code
+    root = _state["tree"] + os.sep
     for f in _EARLY:
         src = _source_of(os.path.abspath(f)) or ""
         if (src.startswith(root) and not (src + os.sep).startswith(skip)

@@ -322,6 +322,45 @@ def test_a_corrupt_sidecar_inputs_field_does_not_crash_check(repo):
     assert out.returncode == 1 and b"Traceback" not in out.stdout
 
 
+@pytest.mark.parametrize("frozen", [False, True])
+def test_a_dir_listed_while_absent_invalidates_when_it_appears(repo, frozen):
+    # the test's empty branch ran because listdir raised; the dir appearing must force a RUN.
+    # Frozen: an EMPTY untracked live dir is not carried over (git lists none) — same case.
+    (repo / "tests" / "test_p.py").write_text(
+        "import os\n\ndef test_p():\n    try:\n        n = len(os.listdir('data/plugins'))\n"
+        "    except FileNotFoundError:\n        n = 0\n    assert n == 0\n")
+    _commit(repo)
+    if frozen:
+        (repo / "data" / "plugins").mkdir(parents=True)
+    env = FROZEN if frozen else None
+    assert _run(repo, env=env).returncode == 0
+    (repo / "data" / "plugins").mkdir(parents=True, exist_ok=True)
+    (repo / "data" / "plugins" / "p1.py").write_text("")
+    out = _check(repo)
+    assert out.returncode == 1 and b"data/plugins" in out.stdout, out.stdout
+
+
+def test_project_code_loaded_early_from_outside_a_sub_rootdir_is_caught(repo):
+    (repo / "tests" / "pytest.ini").write_text("[pytest]\naddopts = -p earlyplug\n")
+    (repo / "plugs").mkdir()
+    (repo / "plugs" / "earlyplug.py").write_text("X = open('data_cfg.txt').read()\n")
+    (repo / "data_cfg.txt").write_text("a")
+    _commit(repo)
+    r = _run(repo, env={"PYTHONPATH": str(repo / "plugs")})
+    assert b"was loaded before the read set armed" in r.stdout, r.stdout
+    assert _check(repo, env={"PYTHONPATH": str(repo / "plugs")}).returncode == 1
+
+
+@pytest.mark.parametrize("side", [[], "x", {"reads": [1, 2], "read_dirs": {}},
+                                  {"reads": {}, "read_dirs": "abc"}, {}, {"reads": None, "read_dirs": None}])
+def test_a_malformed_read_set_sidecar_is_no_read_set(repo, side):
+    assert _run(repo).returncode == 0
+    store = repo / ".git" / "keel" / "test-receipts"
+    sorted(store.glob("run-*.reads.json"))[-1].write_text(json.dumps(side))
+    out = _check(repo)
+    assert out.returncode == 1 and b"Traceback" not in out.stdout, out.stdout
+
+
 def test_frozen_without_a_commit_refuses_and_runs_nothing(repo):
     r = _run(repo, env=FROZEN)
     assert r.returncode == 2 and b"nothing ran" in r.stdout

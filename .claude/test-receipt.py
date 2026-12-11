@@ -54,7 +54,12 @@ eol/LFS filters and assume-unchanged edits would differ) and the live INDEX (sta
 Limits: absolute paths into the live tree (an editable install's .pth, an absolute selection) are
 read LIVE — mid-run edits there still mark the receipt changed, they never make it wrong; a
 SUBMODULE is copied without its git link, so its fingerprint differs and a frozen receipt of a
-repo with submodules is never reused (fails closed — run those without --frozen).
+repo with submodules is never reused (fails closed — run those without --frozen); a tracked
+RELATIVE symlink pointing outside the repo dangles in the frozen tree (the run goes red — fails
+closed); an UNREADABLE tracked file or ignored dir stops --frozen before anything runs; empty
+untracked dirs are not carried over (git lists none) — a test listing one sees it absent, and the
+read set records that, so the live dir never reuses that run. Not throwaway: git-IGNORED entries
+are LINKS to the live ones, so a test writing there writes the live tree, as without --frozen.
 Python 3.8 compatible, stdlib only.
 """
 import argparse
@@ -553,7 +558,9 @@ def load_read_set(rec):
 def read_set_drift(root, rec):
     """Paths the recorded run read whose content (or listing) differs now; None = no read set."""
     side = load_read_set(rec)
-    if side is None:
+    # a sidecar of the wrong SHAPE (hand-edited, truncated) proves nothing: treat as no read set
+    if not isinstance(side, dict) or not isinstance(side.get("reads"), dict) \
+            or not isinstance(side.get("read_dirs"), dict) or not side["reads"]:
         return None
     rec = side
     changed = []
