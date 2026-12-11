@@ -444,6 +444,8 @@ def test_server_routes_and_refusals(live):
     assert _get(port, "/api/file?path=reports/team/mech/mc5_spec.md")[0] == 200
     assert _get(port, "/api/file?path=../../etc/passwd")[0] == 404
     assert _get(port, "/api/board", host="evil.example:%d" % port)[0] == 403   # DNS rebinding
+    assert _get(port, "/api/board", host="localhost.evil.example")[0] == 403
+    assert _get(port, "/api/board", host="localhost:9000")[0] == 200   # an editor's port forward
     assert _get(port, "/api/board", method="POST")[0] == 405
 
 

@@ -208,3 +208,92 @@ def test_a_date_suffixed_name_is_not_a_mismatch():
     assert ta.self_line({"sessionId": "s1", "name": "frontend_09_26"}, [("s1", "frontend")]) == []
     rows, _ = ta.resolve([("s1", "frontend")], [rec("s1", "frontend_x", 11)], alive(11), CWD)
     assert rows[0]["status"] == "NAME_MISMATCH", "only the exact date shape is accepted"
+
+
+# --------------------------------------------------------------------------
+# ONE IDENTITY, TWO SESSION-IDS (measured live on a team project, 2026-09-08)
+#
+# The twin detection above groups by SESSION-ID, right for its own class: a reconnect resumes the
+# SAME id in a new process. But `/clear` MINTS A NEW session-id inside the SAME window and the
+# identity is registered again ⇒ one identity owns two sids with one live pid each, and the per-sid
+# `windows` reads 1 twice ⇒ SILENT. Measured: two live orchestrator windows both wrote the shared
+# files in parallel. The warning may NOT reuse the same-sid sentence: two sids are two transcripts.
+# --------------------------------------------------------------------------
+
+def _two_sids(live_pids, started):
+    return "\n".join(_hook([("s_old", "orchestrator"), ("s_new", "orchestrator")],
+                           [rec("s_old", "orchestrator", 11), rec("s_new", "orchestrator", 12)],
+                           live_pids, started=started))
+
+
+def test_one_identity_two_sids_two_live_windows_is_flagged():
+    out = _two_sids((11, 12), {11: 100.0, 12: 200.0})
+    assert "2 WINDOWS across 2 session-ids" in out, out
+
+
+def test_two_sid_warning_does_not_claim_closing_is_lossless():
+    out = _two_sids((11, 12), {11: 100.0, 12: 200.0})
+    assert "NOT lossless" in out and "is LOSSLESS" not in out, out
+
+
+def test_stale_sid_row_with_dead_pid_stays_quiet():
+    """A dead row for the same identity is NOT a collision — it would fire every session start."""
+    assert "WINDOWS" not in _two_sids((12,), {12: 200.0}).upper()
+
+
+def test_cross_sid_warning_does_not_swallow_the_same_sid_leftover_advice():
+    out = "\n".join(_hook([("s1", "orchestrator"), ("s2", "orchestrator")],
+                          [rec("s1", "orchestrator", 11), rec("s1", "orchestrator", 12),
+                           rec("s2", "orchestrator", 13)],
+                          (11, 12, 13), started={11: 100.0, 12: 200.0, 13: 300.0}))
+    assert "session-ids" in out and "is LOSSLESS" in out, out
+    assert "Newest is real" not in out, out
+
+
+def test_a_window_in_another_repo_is_not_a_clobber_risk():
+    out = "\n".join(_hook([("s1", "frontend"), ("s2", "frontend")],
+                          [rec("s1", "frontend", 11), rec("s2", "frontend", 12, cwd="/elsewhere")],
+                          (11, 12), started={11: 100.0, 12: 200.0}))
+    assert "WINDOWS" not in out.upper(), out
+
+
+def test_bare_lane_name_is_a_healthy_address():
+    """One live, mapped process named exactly its lane is healthy: no /rename advice, no suffix."""
+    lines = _hook([("s1", "frontend"), ("s2", "provider")],
+                  [rec("s1", "frontend", 11), rec("s2", "provider", 12)], (11, 12))
+    assert len(lines) == 1 and "address=identity (2 live)" in lines[0]
+    assert ta.self_line({"sessionId": "s1", "name": "frontend"}, [("s1", "frontend")]) == []
+
+
+def test_other_repo_twin_neither_hides_nor_inflates_the_two_sid_warning():
+    """Review finding: an OTHER_REPO twin raised the per-sid count and suppressed the warning, and
+    its pid was listed under 'clobber risk' while N excluded it."""
+    out = "\n".join(_hook([("s1", "frontend"), ("s2", "frontend"), ("s3", "frontend")],
+                          [rec("s1", "frontend", 11), rec("s2", "frontend", 12),
+                           rec("s3", "frontend", 21, cwd="/else"), rec("s3", "frontend", 22, cwd="/else")],
+                          (11, 12, 21, 22)))
+    assert "2 WINDOWS across 2 session-ids** (s1: pids 11 · s2: pids 12)" in out, out
+
+
+def test_a_named_leftover_is_not_also_called_not_lossless():
+    out = "\n".join(_hook([("s1", "orchestrator"), ("s2", "orchestrator")],
+                          [rec("s1", "orchestrator", 11), rec("s1", "orchestrator", 12),
+                           rec("s2", "orchestrator", 13)],
+                          (11, 12, 13), started={11: 1.0, 12: 2.0, 13: 3.0}))
+    assert "2 WINDOWS across 2 session-ids** (s1: pids 12 · s2: pids 13)" in out, out
+
+
+def test_same_sid_line_lists_only_the_twinned_sid_in_this_repo():
+    """Review note: the same-sid line listed every live pid (other sids, other repos) under one sid."""
+    out = "\n".join(_hook([("s1", "frontend"), ("s3", "frontend")],
+                          [rec("s1", "frontend", 11), rec("s1", "frontend", 12),
+                           rec("s3", "frontend", 21, cwd="/else"), rec("s3", "frontend", 22, cwd="/else")],
+                          (11, 12, 21, 22)))
+    assert "**2 WINDOWS** (pid 11, 12)" in out, out
+
+
+def test_a_registry_line_written_twice_is_not_a_twin():
+    """Review finding: one session registered twice (a re-run of the adopt step) gave two rows with
+    the same pid, and row counting raised a false '2 WINDOWS (pid 11, 11)' every session start."""
+    out = "\n".join(_hook([("s1", "frontend"), ("s1", "frontend")], [rec("s1", "frontend", 11)], (11,)))
+    assert "WINDOWS" not in out.upper(), out

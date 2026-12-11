@@ -446,12 +446,15 @@ is a security error); `make team-clean` prints the table, the owner closes the l
 Prevention: close the Claude tabs before disconnecting or sleeping; a pile-up clears in one move with
 "Remote-SSH: Kill VS Code Server on Host". A pid with no measurable start time is never called a
 leftover — unknown is not old.
-**Option: a date suffix on every window name** (`<agent>_<MM_DD>`, e.g. `review_09_24`; the owner of a
-live 5-agent team chose it after twins clobbered each other). A window whose name does not carry
-TODAY's suffix does no work — its one allowed action is asking for `/rename <agent>_<MM_DD>` — and a
-second window with today's suffix for the same agent stops both until the owner picks one. It makes
-a stale twin visible at a glance, at the price of a rename per window per day; write the choice in
-the orchestrator's charter if you adopt it. Addresses stay RESOLVED (`team-addresses.py` /
+**The bare agent name IS the address** (`review`, `provider`): one live, mapped process named
+its agent is healthy, and nothing asks for a rename. The twin the old date-suffix convention
+(`<agent>_<MM_DD>`) guarded against is now detected on both axes: same session-id in two processes
+(reconnect leftover, lossless to close) and one identity across two session-ids (re-registered
+under a new id while the old process lives — two transcripts, NOT lossless). The suffix stays accepted as an address
+(`review_09_24` is @review) but nothing requires it; a team that wants it writes it in the
+orchestrator's charter. Whatever the name, "this window is @X" comes from THIS project's
+`.claude/agent-team-sessions` plus liveness — never from recency or a name prefix, since other
+projects' sessions run on the same machine. Addresses stay RESOLVED (`team-addresses.py` /
 `ListAgents` at send time), never remembered.
 
 **A lost lane is never re-spawned as a subagent.** When a worker cannot be reached by name, ask

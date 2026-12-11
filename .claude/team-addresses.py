@@ -169,13 +169,23 @@ def format_hook(rows, unregistered):
             warn.append("[team] ⚠ NO PROCESS: %s — messages to that lane cannot be delivered "
                         "(its window is closed)" % agent)
             continue
-        windows = max(r["windows"] for r in live)
-        if windows > 1:
+        # Same-sid twins, scoped to THIS repo and to the sid(s) that actually have more than one
+        # process — another sid's window is the two-sid branch's business, another repo's is nobody's.
+        # Keyed by PID: a registry line written twice for one session yields two rows with the same
+        # pid, and counting rows called one window "2 WINDOWS (pid 11, 11)" at every session start.
+        here_by_sid = {}
+        for r in live:
+            if r["status"] != "OTHER_REPO":
+                here_by_sid.setdefault(r["sid"], {})[r["pid"]] = r
+        twin_rows = [r for by_pid in here_by_sid.values() if len(by_pid) > 1
+                     for r in by_pid.values()]
+        windows = max((len(by_pid) for by_pid in here_by_sid.values()), default=0)
+        if twin_rows:
             # ONE line per identity, and the criterion is START TIME, not `attached` (owner
             # 2026-09-06). `attached` is per VS Code BUILD, so it read True for 11 of 11 processes
             # and could not tell a live twin from a reconnect leftover.
-            newest = [r for r in live if r.get("leftover") is False]
-            old_ones = [r for r in live if r.get("leftover") is True]
+            newest = [r for r in twin_rows if r.get("leftover") is False]
+            old_ones = [r for r in twin_rows if r.get("leftover") is True]
             if newest and old_ones:
                 warn.append("[team] 🔴 %s: %d processes on ONE session-id — live is the NEWEST "
                             "(pid %s); reconnect leftovers: %s. They share one transcript on disk, "
@@ -188,7 +198,33 @@ def format_hook(rows, unregistered):
                 warn.append("[team] 🔴 %s is driven from **%d WINDOWS** (pid %s) — silent-clobber "
                             "risk on shared files (§10.42); age UNMEASURED, so which is the "
                             "leftover is not decided here. Table: `make team-clean`"
-                            % (agent, windows, ", ".join(str(r["pid"]) for r in live)))
+                            % (agent, windows, ", ".join(str(r["pid"]) for r in twin_rows)))
+        # A SEPARATE `if`, never an `elif`: when an identity spans two session-ids AND one of them
+        # also has a reconnect twin (the expected steady state), an `elif` would swallow the
+        # same-sid advice — a leftover already proven safe to close would go unnamed.
+        # Counted from THIS repo's windows only, minus the reconnect leftovers named above: an
+        # OTHER_REPO window shares neither files nor a transcript, and a leftover is already
+        # covered by the lossless same-sid advice (counting it here would call it both).
+        writers = [r for r in live if r["status"] != "OTHER_REPO" and r.get("leftover") is not True
+                   and r["pid"] is not None]
+        by_sid_here = {}
+        for r in writers:
+            by_sid_here.setdefault(r["sid"], set()).add(r["pid"])
+        pids_here = set().union(*by_sid_here.values()) if by_sid_here else set()
+        if len(by_sid_here) > 1 and len(pids_here) > 1:
+            # Two sids are two TRANSCRIPTS: the same-sid "closing a leftover is LOSSLESS" must NOT be
+            # reused here. And no global "newest is real": across sids the newest pid is not the
+            # only real window — which one to keep is the owner's call.
+            warn.append("[team] 🔴 %s is driven from **%d WINDOWS across %d session-ids** (%s)"
+                        " — silent-clobber risk on shared files (§10.42), and the write-surface "
+                        "split CANNOT separate them because every one holds the same identity. "
+                        "⛔ NOT lossless to close: each session-id is its OWN transcript — ask a "
+                        "window for anything not yet on disk before closing it. WHICH to keep is "
+                        "the owner's call. Table: `make team-clean`"
+                        % (agent, len(pids_here), len(by_sid_here),
+                           " · ".join("%s: pids %s" % (sid, ", ".join(
+                               str(p) for p in sorted(by_sid_here[sid])))
+                               for sid in sorted(by_sid_here))))
         mism = [r for r in live if r["status"] == "NAME_MISMATCH" and r.get("leftover") is not True]
         if mism and not any(r["status"] == "OK" and r.get("leftover") is not True for r in live):
             warn.append("[team] ⚠ ADDRESS ≠ IDENTITY: %s → a message reaches the name '%s' "

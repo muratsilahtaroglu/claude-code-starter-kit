@@ -81,7 +81,9 @@ class SnapshotCache:
 
 
 def make_handler(root: str, cache: SnapshotCache, port: int, lang: str):
-    allowed_hosts = {"127.0.0.1:%d" % port, "localhost:%d" % port}
+    # DNS-rebinding guard: the NAME must be loopback. The port is not checked — an editor's port
+    # forward (VS Code Remote, `ssh -L 9000:127.0.0.1:8765`) arrives as localhost:<its own port>.
+    host_ok = re.compile(r"(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?", re.I | re.A)
     index_path = os.path.join(HERE, "static", "index.html")
 
     class Handler(BaseHTTPRequestHandler):
@@ -104,7 +106,7 @@ def make_handler(root: str, cache: SnapshotCache, port: int, lang: str):
             self.wfile.write(body)
 
         def do_GET(self):  # noqa: N802 — http.server's naming
-            if self.headers.get("Host", "") not in allowed_hosts:
+            if not host_ok.fullmatch(self.headers.get("Host", "")):
                 return self._send(403, b"forbidden host", "text/plain; charset=utf-8")
             url = urlparse(self.path)
             q = parse_qs(url.query)
