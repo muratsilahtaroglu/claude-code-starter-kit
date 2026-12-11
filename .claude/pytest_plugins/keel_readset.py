@@ -178,9 +178,12 @@ def collect():
             return False
         if bt and (p + os.sep).startswith(bt) and not (p + os.sep).startswith(root):
             return False  # pytest's own temp tree — only the project itself counts if it lives there
+        # judge the parts BELOW the root: a frozen gate tree lives in <repo>/.git/keel/frozen/,
+        # and a `.git` above the root silently emptied its whole read set (false reuse)
+        rel = p[len(root):] if (p + os.sep).startswith(root) else p
         return not any(x in ("__pycache__", ".pytest_cache", ".git")
                        or x.startswith("pytest-cache-files-")  # pytest's atomic cache-write dir
-                       for x in p.split(os.sep))
+                       for x in rel.split(os.sep))
 
     files = {}
     for p, kind in _state["first"].items():

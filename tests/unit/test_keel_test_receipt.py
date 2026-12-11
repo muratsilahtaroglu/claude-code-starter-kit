@@ -210,6 +210,7 @@ def test_a_frozen_run_is_not_spoiled_by_live_edits_made_while_it_runs(repo):
     assert r.returncode == 0 and b"GREEN" in r.stdout and b"frozen tree" in r.stdout, r.stdout
     rec = _receipts(repo)[-1]
     assert rec["frozen"] is True and rec["inputs_changed_during_run"] is False
+    assert "src/mod.py" in _reads(repo)  # the frozen tree sits under .git/ — its reads still count
     assert _check(repo).returncode == 1  # the live tree is not what was tested ...
     _git(repo, "checkout", "--", "src/mod.py")
     assert _check(repo).returncode == 0  # ... and once it is again, the receipt holds
