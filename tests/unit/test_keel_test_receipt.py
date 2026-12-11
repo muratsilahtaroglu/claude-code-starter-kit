@@ -254,6 +254,74 @@ def test_check_names_the_input_that_changed_since_the_receipt(repo):
     assert out.returncode == 1 and b"inputs changed since it (src/mod.py)" in out.stdout, out.stdout
 
 
+def test_a_rootdir_below_the_repo_still_sees_the_repos_data_when_frozen(repo):
+    # pytest's rootdir is tests/ (its own pytest.ini); data/ lies outside it but inside the tree
+    (repo / "tests" / "pytest.ini").write_text("[pytest]\n")
+    (repo / "data").mkdir()
+    (repo / "data" / "x.json").write_text('{"v": 1}')
+    (repo / "tests" / "test_j.py").write_text(
+        "import os\n\ndef test_j():\n    p = os.path.join(os.path.dirname(__file__), '..', 'data', 'x.json')\n"
+        "    assert open(p).read() == '{\"v\": 1}'\n")
+    _commit(repo)
+    assert _run(repo, env=FROZEN).returncode == 0
+    assert _check(repo).returncode == 0
+    (repo / "data" / "x.json").write_text('{"v": 2}')
+    out = _check(repo)
+    assert out.returncode == 1 and b"data/x.json" in out.stdout, out.stdout
+
+
+@pytest.mark.parametrize("shape", ["staged_rm", "staged_mv", "crlf", "assume_unchanged"])
+def test_the_frozen_tree_equals_an_unchanged_live_tree(repo, shape):
+    (repo / "tests" / "test_z.py").write_text("def test_z():\n    pass\n")
+    if shape == "crlf":
+        (repo / ".gitattributes").write_text("*.py text eol=crlf\n")
+    _commit(repo)
+    if shape == "staged_rm":
+        _git(repo, "rm", "-q", "tests/test_z.py")
+    elif shape == "staged_mv":
+        _git(repo, "mv", "tests/test_z.py", "tests/test_y.py")
+    elif shape == "assume_unchanged":
+        (repo / "src" / "mod.py").write_text("X = 1  # local\n")
+        _git(repo, "update-index", "--assume-unchanged", "src/mod.py")
+    r = _run(repo, env=FROZEN)
+    assert r.returncode == 0 and b"moved while it was built" not in r.stdout, r.stdout
+    out = _check(repo)
+    assert out.returncode == 0, out.stdout  # identical tree → REUSE, never a spurious RUN
+
+
+def test_a_killed_frozen_run_removes_its_tree(repo):
+    import signal
+    import time
+    (repo / "tests" / "test_slow.py").write_text("import time\n\ndef test_s():\n    time.sleep(60)\n")
+    _commit(repo)
+    e = dict(os.environ, **FROZEN)
+    p = subprocess.Popen([sys.executable, TOOL, "--root", str(repo), "run", "--pytest", PYTEST, "--", "tests"],
+                         cwd=str(repo), env=e, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    frozen = repo / ".git" / "keel" / "frozen"
+    for _ in range(200):
+        if list(frozen.glob("run-*/tests")):
+            break
+        time.sleep(0.05)
+    time.sleep(1.5)  # pytest is inside the sleeping test
+    p.send_signal(signal.SIGTERM)
+    p.wait(timeout=60)
+    assert not list(frozen.glob("run-*"))
+    wt = subprocess.run(["git", "-C", str(repo), "worktree", "list"], stdout=subprocess.PIPE).stdout
+    assert len(wt.splitlines()) == 1
+
+
+def test_a_corrupt_sidecar_inputs_field_does_not_crash_check(repo):
+    assert _run(repo).returncode == 0
+    store = repo / ".git" / "keel" / "test-receipts"
+    side = sorted(store.glob("run-*.reads.json"))[-1]
+    data = json.loads(side.read_text())
+    data["inputs"] = ["not", "a", "dict"]
+    side.write_text(json.dumps(data))
+    (repo / "src" / "mod.py").write_text("X = 1  # edited\n")
+    out = _check(repo)
+    assert out.returncode == 1 and b"Traceback" not in out.stdout
+
+
 def test_frozen_without_a_commit_refuses_and_runs_nothing(repo):
     r = _run(repo, env=FROZEN)
     assert r.returncode == 2 and b"nothing ran" in r.stdout

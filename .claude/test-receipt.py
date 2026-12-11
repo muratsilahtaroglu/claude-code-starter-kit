@@ -49,9 +49,12 @@ DURING THE RUN" (field: 13k tests, 19 min, never reusable). The run happens in a
 worktree at HEAD with the working tree's uncommitted edits + untracked files copied in; git-IGNORED
 entries (.venv, .env, data) are symlinked to the live ones, except `+` input paths, which are copied.
 The receipt is keyed by what that frozen copy held, so `check` in the live tree says REUSE exactly
-when the live tree still equals it. Limits: submodule contents and absolute paths into the live
-tree (an editable install's .pth, an absolute selection) are read LIVE — mid-run edits there still
-mark the receipt changed, they never make it wrong.
+when the live tree still equals it. The frozen tree holds the live BYTES (copied, not checked out —
+eol/LFS filters and assume-unchanged edits would differ) and the live INDEX (staged rm/mv/add).
+Limits: absolute paths into the live tree (an editable install's .pth, an absolute selection) are
+read LIVE — mid-run edits there still mark the receipt changed, they never make it wrong; a
+SUBMODULE is copied without its git link, so its fingerprint differs and a frozen receipt of a
+repo with submodules is never reused (fails closed — run those without --frozen).
 Python 3.8 compatible, stdlib only.
 """
 import argparse
@@ -63,6 +66,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -279,7 +283,8 @@ def fingerprint_inputs(root, specs=None):
 def input_diff(before, after):
     """Input paths that appeared, vanished or changed between two fingerprints — so an
     "inputs changed" verdict always NAMES its file (a nameless one cannot be fixed)."""
-    a, b = before.get("entries") or {}, after.get("entries") or {}
+    a, b = before.get("entries"), after.get("entries")
+    a, b = (a if isinstance(a, dict) else {}), (b if isinstance(b, dict) else {})
     return sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
 
 
@@ -566,17 +571,35 @@ def _frozen_base(root):
     return os.path.join(os.path.dirname(store_dir(root)), "frozen")
 
 
+_HOST = re.sub(r"[^A-Za-z0-9]", "", os.uname().nodename if hasattr(os, "uname") else "") or "host"
+STALE_FROZEN_S = 24 * 3600
+_CHILD = {}
+
+
 def _sweep_frozen(root, base):
-    """Remove frozen trees left by runs that died (their pid is gone); live runs keep theirs."""
+    """Remove frozen trees left by runs that died. A pid is only meaningful on THIS host (and
+    pid namespace): another host's/container's tree goes only once it is a day old."""
     for d in glob.glob(os.path.join(base, "run-*")):
+        parts = os.path.basename(d).split("-")
         try:
-            pid = int(os.path.basename(d).split("-")[1])
-            os.kill(pid, 0)
-            continue  # still running
-        except (ValueError, IndexError, ProcessLookupError):
-            pass
-        except PermissionError:
-            continue  # someone else's live process
+            host, pid = parts[1], int(parts[2])
+        except (IndexError, ValueError):
+            host, pid = "", 0
+        if host == _HOST and pid:
+            try:
+                os.kill(pid, 0)
+                continue  # still running
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                continue  # someone else's live process
+        else:
+            try:
+                if time.time() - os.path.getmtime(d) < STALE_FROZEN_S:
+                    continue
+            except OSError:
+                continue
+        _git(root, "worktree", "remove", "--force", d)
         shutil.rmtree(d, ignore_errors=True)
     _git(root, "worktree", "prune")
 
@@ -622,16 +645,20 @@ def freeze_tree(root, specs):
     base = _frozen_base(root)
     os.makedirs(base, exist_ok=True)
     _sweep_frozen(root, base)
-    snap = os.path.join(base, "run-%d-%s" % (os.getpid(), time.strftime("%H%M%S")))
-    if _git(root, "worktree", "add", "--detach", "--quiet", snap, "HEAD") is None:
+    snap = os.path.join(base, "run-%s-%d-%s" % (_HOST, os.getpid(), time.strftime("%H%M%S")))
+    # NO checkout: a checkout re-renders files (eol=crlf, LFS/smudge filters) and skips
+    # assume-unchanged edits — the frozen tree must hold the live BYTES, so they are copied
+    if _git(root, "worktree", "add", "--detach", "--no-checkout", "--quiet", snap, "HEAD") is None:
         return None, "git worktree add failed"
     try:
-        changed = _zlist(root, "diff", "--name-only", "--no-renames", "-z", "HEAD")
-        untracked = _zlist(root, "ls-files", "-z", "-o", "--exclude-standard")
+        index_tree = (_git(root, "write-tree") or "").strip()  # the live INDEX (staged rm/mv/add)
+        if not index_tree or _git(snap, "read-tree", index_tree) is None:
+            raise OSError("could not copy the live index (unmerged paths?)")
+        listed = _zlist(root, "ls-files", "-z", "-c", "-o", "--exclude-standard")
         ignored = _zlist(root, "ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory")
-        if changed is None or untracked is None or ignored is None:
+        if listed is None or ignored is None:
             raise OSError("git could not list the tree")
-        for rel in sorted(set(changed) | set(untracked)):
+        for rel in sorted(set(listed)):
             _mirror(os.path.join(root, rel), os.path.join(snap, rel), copy=True)
         plus = [x[1:].strip("/") for x in specs if x.startswith("+")]
         for rel in ignored:
@@ -791,11 +818,24 @@ def cmd_run(args):
         if snap is None:
             say("test-receipt: --frozen: %s — nothing ran (drop --frozen to run in the live tree)" % why)
             return 2
+    old_term = None
+    if snap:  # a killed wrapper must still remove its tree (and not orphan pytest inside it)
+        def _term(signum, frame):
+            raise SystemExit(128 + signum)
+        old_term = signal.signal(signal.SIGTERM, _term)
     try:
         return _run(args, snap)
     finally:
         if snap:
+            child = _CHILD.get("proc")
+            if child is not None and child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    child.kill()
             drop_frozen(root, snap)
+            signal.signal(signal.SIGTERM, old_term)
 
 
 def _run(args, snap):
@@ -818,7 +858,7 @@ def _run(args, snap):
     chan = junit[:-4] + ".chan"
     plugdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pytest_plugins")
     env["PYTHONPATH"] = plugdir + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-    cmd += ["-p", "keel_readset", "-o", "keel_readset_dir=" + chan]
+    cmd += ["-p", "keel_readset", "-o", "keel_readset_dir=" + chan, "-o", "keel_readset_tree=" + run_root]
     if not args.allow_network:
         cmd += ["-p", "keel_netguard", "-o", "keel_netguard_dir=" + chan]
     with lf:
@@ -833,6 +873,7 @@ def _run(args, snap):
         try:
             proc = subprocess.Popen(cmd, cwd=run_root, env=env, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT)
+            _CHILD["proc"] = proc
         except OSError as e:
             lf.write("%s could not start pytest: %s\n" % (TRAILER, e))
             say("test-receipt: could not start %r: %s" % (pytest_cmd, e))
@@ -982,7 +1023,8 @@ def cmd_check(args):
     diffs = []
     if last.get("input_fp") != inputs["fp"]:
         side = load_read_set(last) or {}
-        named = input_diff({"entries": side.get("inputs")}, inputs) if side.get("inputs") else []
+        named = (input_diff({"entries": side.get("inputs")}, inputs)
+                 if isinstance(side, dict) and isinstance(side.get("inputs"), dict) else [])
         diffs.append("inputs changed since it (%s)" % (
             ", ".join(named[:5]) + (" +%d more" % (len(named) - 5) if len(named) > 5 else "")
             if named else "code/tests/config/lock"))

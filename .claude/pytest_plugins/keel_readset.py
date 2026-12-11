@@ -49,7 +49,7 @@ _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 # keep in step with CACHE_DIRS / dir_state() in .claude/test-receipt.py — the wrapper compares the
 # listing hash taken here (at first listing) with its own after the run
 _CACHE_NAMES = ("__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".hypothesis", ".keel")
-_state = {"dir": None, "armed": True, "first": {}, "stat": {}, "dirs": {}, "basetemp": None,
+_state = {"tree": "", "dir": None, "armed": True, "first": {}, "stat": {}, "dirs": {}, "basetemp": None,
           "root": "", "early": []}
 
 
@@ -170,17 +170,19 @@ def collect():
     skip = _skip_prefixes()
     tmp = os.path.abspath(tempfile.gettempdir()) + os.sep
     root = (_state["root"] + os.sep) if _state["root"] else "\0"
+    # the WORK TREE, not pytest's rootdir: a rootdir in tests/ must not drop the repo's data/
+    top = (_state["tree"] + os.sep) if _state["tree"] else root
 
     bt = (os.path.abspath(_state["basetemp"]) + os.sep) if _state["basetemp"] else None
 
     def keep(p):
         if (p + os.sep).startswith(skip):
             return False
-        if bt and (p + os.sep).startswith(bt) and not (p + os.sep).startswith(root):
+        if bt and (p + os.sep).startswith(bt) and not (p + os.sep).startswith(top):
             return False  # pytest's own temp tree — only the project itself counts if it lives there
         # judge the parts BELOW the root: a frozen gate tree lives in <repo>/.git/keel/frozen/,
         # and a `.git` above the root silently emptied its whole read set (false reuse)
-        rel = p[len(root):] if (p + os.sep).startswith(root) else p
+        rel = p[len(top):] if (p + os.sep).startswith(top) else p
         return not any(x in ("__pycache__", ".pytest_cache", ".git")
                        or x.startswith("pytest-cache-files-")  # pytest's atomic cache-write dir
                        for x in rel.split(os.sep))
@@ -192,7 +194,7 @@ def collect():
         src = _source_of(p)
         if not src or not keep(src) or os.path.isdir(src):
             continue
-        if not os.path.exists(src) and src.startswith(tmp) and not src.startswith(root):
+        if not os.path.exists(src) and src.startswith(tmp) and not src.startswith(top):
             continue  # a transient temp file the run made and removed (never a project file)
         files[src] = _state["stat"].get(src, "")
     for src in _module_sources():
@@ -214,6 +216,8 @@ def _module_sources():
 def pytest_addoption(parser):
     parser.addini("keel_readset_dir", "directory where keel_readset writes this run's read set "
                   "(set by .claude/test-receipt.py)", default="")
+    parser.addini("keel_readset_tree", "the work tree the run belongs to — the repo root, or the "
+                  "frozen gate tree (set by .claude/test-receipt.py)", default="")
 
 
 def pytest_configure(config):
@@ -227,6 +231,7 @@ def pytest_configure(config):
     for src in _module_sources():  # imported before this plugin armed: token them NOW, not at exit
         _state["stat"].setdefault(src, _stat_token(src))
     _state["root"] = os.path.abspath(str(getattr(config, "rootpath", None) or config.rootdir))
+    _state["tree"] = os.path.abspath(config.getini("keel_readset_tree") or _state["root"])
     bt = config.getoption("basetemp", None)
     if bt:
         _state["basetemp"] = str(bt)
