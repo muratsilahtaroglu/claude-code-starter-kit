@@ -361,6 +361,58 @@ def test_a_malformed_read_set_sidecar_is_no_read_set(repo, side):
     assert out.returncode == 1 and b"Traceback" not in out.stdout, out.stdout
 
 
+def test_a_shadowed_conftest_stays_in_the_read_set_on_a_warm_run(repo):
+    # pytest drops sys.modules["conftest"] between package-less conftests; on a WARM run the only
+    # trace of app/conftest.py is its rewritten pyc (`conftest.cpython-3x-pytest-X.pyc`)
+    (repo / ".claude").mkdir()
+    (repo / ".claude" / "keel-test-inputs").write_text("tests\n")  # app/ is NOT an input
+    (repo / "app" / "tests").mkdir(parents=True)
+    (repo / "app" / "conftest.py").write_text(
+        "import pytest\n\n@pytest.fixture\ndef n():\n    return 10\n")
+    (repo / "app" / "tests" / "conftest.py").write_text("X = 1\n")
+    (repo / "app" / "tests" / "test_n.py").write_text("def test_n(n):\n    assert n == 10\n")
+    assert _run(repo, "app/tests").returncode == 0  # cold: writes the pycs
+    assert _run(repo, "app/tests").returncode == 0  # warm
+    assert "app/conftest.py" in _reads(repo)
+    (repo / "app" / "conftest.py").write_text(
+        "import pytest\n\n@pytest.fixture\ndef n():\n    return 99\n")
+    assert _check(repo, "app/tests").returncode == 1
+
+
+def test_project_code_imported_early_from_the_live_tree_is_caught_when_frozen(repo):
+    (repo / "pytest.ini").write_text("[pytest]\naddopts = -p earlyplug\n")
+    (repo / "plugs").mkdir()
+    (repo / "plugs" / "earlyplug.py").write_text("X = 1\n")
+    _commit(repo)
+    env = dict(FROZEN, PYTHONPATH=str(repo / "plugs"))  # an ABSOLUTE path into the live tree
+    r = _run(repo, env=env)
+    assert b"was loaded before the read set armed" in r.stdout, r.stdout
+    assert _check(repo, env={"PYTHONPATH": str(repo / "plugs")}).returncode == 1
+
+
+def test_listing_a_cache_dir_does_not_spoil_frozen_reuse(repo):
+    (repo / ".gitignore").write_text("ignored/\n.ruff_cache/\n")
+    (repo / ".ruff_cache").mkdir()
+    (repo / ".ruff_cache" / "x").write_text("")
+    (repo / "tests" / "test_c.py").write_text(
+        "import os\n\ndef test_c():\n    os.path.isdir('.ruff_cache') and os.listdir('.ruff_cache')\n")
+    _commit(repo)
+    assert _run(repo, env=FROZEN).returncode == 0
+    assert _check(repo).returncode == 0
+
+
+def test_a_listed_file_turning_into_a_dir_invalidates(repo):
+    (repo / "data").mkdir()
+    (repo / "data" / "plugins").write_text("i am a file")
+    (repo / "tests" / "test_f.py").write_text(
+        "import os\n\ndef test_f():\n    try:\n        os.listdir('data/plugins')\n"
+        "    except NotADirectoryError:\n        pass\n")
+    assert _run(repo).returncode == 0
+    (repo / "data" / "plugins").unlink()
+    out = _check(repo)
+    assert out.returncode == 1 and b"data/plugins" in out.stdout, out.stdout
+
+
 def test_frozen_without_a_commit_refuses_and_runs_nothing(repo):
     r = _run(repo, env=FROZEN)
     assert r.returncode == 2 and b"nothing ran" in r.stdout

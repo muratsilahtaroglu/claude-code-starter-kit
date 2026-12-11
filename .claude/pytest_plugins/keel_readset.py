@@ -33,6 +33,13 @@ data read at import by a plugin loaded BEFORE this one (ini `addopts = -p x` pre
 line), and a module imported before arming then edited before pytest_configure (sub-second
 startup window); a C-extension `.so` outside site-packages rebuilt mid-run; and, only when the
 project itself lives inside pytest's basetemp (the kit's own fixtures), data in a sibling dir there.
+Also not seen (verifier round, 2026-12-11): `Path.glob`/`rglob` on an ABSENT dir (pathlib stats it
+and never lists); a module evicted from sys.modules under PYTHONPYCACHEPREFIX (its pyc is keyed,
+not its source); listings the INPUT fingerprint is trusted to cover — the repo root and dirs
+inside the inputs — so a git-IGNORED file appearing there, or a new file at the root outside the
+inputs, does not invalidate. Fail-closed costs: `--cov` / `--benchmark-autosave` rewrite a file the
+run read (`.coverage`), so such runs are never reusable; a mkdtemp dir listed and left behind is
+keyed by its /tmp path.
 Of these, E2/E3 are DETECTED rather than seen: project code already in sys.modules when this plugin
 is imported is reported, and the wrapper then refuses the receipt (no read set) — fail-safe.
 None of these weakens the gate — `run` always runs fresh; a receipt only spares a REPEAT run.
@@ -65,6 +72,10 @@ def listing_token(path):
     try:
         names = sorted(n for n in os.listdir(path)
                        if n not in _CACHE_NAMES and not n.endswith((".pyc", ".pyo")))
+    except FileNotFoundError:
+        return "missing"
+    except NotADirectoryError:
+        return "notdir"  # a FILE where a dir was listed: becoming a dir (or vanishing) is a change
     except OSError:
         return "missing"
     return hashlib.sha256("\0".join(names).encode("utf-8", "surrogateescape")).hexdigest()
@@ -161,6 +172,14 @@ def _source_of(path):
             import importlib.util
             return importlib.util.source_from_cache(path)
         except (ValueError, NotImplementedError):
+            # pytest's assertion-rewritten pyc (`conftest.cpython-310-pytest-8.3.4.pyc`) has too
+            # many dots for importlib: on a WARM run it is the only trace of a conftest pytest
+            # later drops from sys.modules — map it to its source by the module name
+            d, name = os.path.split(path)
+            if os.path.basename(d) == "__pycache__":
+                src = os.path.join(os.path.dirname(d), name.split(".", 1)[0] + ".py")
+                if os.path.isfile(src):
+                    return src
             return None
     return path
 
@@ -183,7 +202,7 @@ def collect():
         # judge the parts BELOW the root: a frozen gate tree lives in <repo>/.git/keel/frozen/,
         # and a `.git` above the root silently emptied its whole read set (false reuse)
         rel = p[len(top):] if (p + os.sep).startswith(top) else p
-        return not any(x in ("__pycache__", ".pytest_cache", ".git")
+        return not any(x in _CACHE_NAMES or x == ".git"  # caches: the frozen tree omits them too
                        or x.startswith("pytest-cache-files-")  # pytest's atomic cache-write dir
                        for x in rel.split(os.sep))
 
@@ -204,7 +223,8 @@ def collect():
     # the test take its empty branch, and the dir appearing later must invalidate the receipt
     dirs = {d: t for d, t in _state["dirs"].items()
             if keep(d) and (os.path.isdir(d)
-                            or (t == "missing" and not (d.startswith(tmp) and not d.startswith(top))))}
+                            or (t in ("missing", "notdir")
+                                and not (d.startswith(tmp) and not d.startswith(top))))}
     return files, dirs
 
 
@@ -220,6 +240,9 @@ def _module_sources():
 def pytest_addoption(parser):
     parser.addini("keel_readset_dir", "directory where keel_readset writes this run's read set "
                   "(set by .claude/test-receipt.py)", default="")
+    parser.addini("keel_readset_live", "the LIVE repo root when the run is in a frozen tree — "
+                  "project code imported from there counts too (set by .claude/test-receipt.py)",
+                  default="")
     parser.addini("keel_readset_tree", "the work tree the run belongs to — the repo root, or the "
                   "frozen gate tree (set by .claude/test-receipt.py)", default="")
 
@@ -251,10 +274,10 @@ def pytest_configure(config):
     here = os.path.dirname(os.path.abspath(__file__)) + os.sep
     # the WORK TREE (set above, never empty): project code loaded early from outside a rootdir
     # that sits below the repo (tests/pytest.ini) is still project code
-    root = _state["tree"] + os.sep
+    roots = tuple(r + os.sep for r in (_state["tree"], config.getini("keel_readset_live")) if r)
     for f in _EARLY:
         src = _source_of(os.path.abspath(f)) or ""
-        if (src.startswith(root) and not (src + os.sep).startswith(skip)
+        if (src.startswith(roots) and not (src + os.sep).startswith(skip)
                 and not src.startswith(here)):
             _state["early"].append(src)
 

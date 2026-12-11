@@ -462,6 +462,10 @@ def dir_state(path):
     try:
         names = sorted(n for n in os.listdir(path)  # caches the run itself creates don't count
                        if n not in CACHE_DIRS and not n.endswith((".pyc", ".pyo")))
+    except FileNotFoundError:
+        return "missing"
+    except NotADirectoryError:
+        return "notdir"  # keel_readset's listing_token says the same
     except OSError:
         return "missing"
     return hashlib.sha256("\0".join(names).encode("utf-8", "surrogateescape")).hexdigest()
@@ -866,6 +870,8 @@ def _run(args, snap):
     plugdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pytest_plugins")
     env["PYTHONPATH"] = plugdir + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     cmd += ["-p", "keel_readset", "-o", "keel_readset_dir=" + chan, "-o", "keel_readset_tree=" + run_root]
+    if snap:
+        cmd += ["-o", "keel_readset_live=" + os.path.abspath(root)]
     if not args.allow_network:
         cmd += ["-p", "keel_netguard", "-o", "keel_netguard_dir=" + chan]
     with lf:
