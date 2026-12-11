@@ -86,7 +86,10 @@ The verdicts differ, because the orchestrator takes no work items of its own (§
    prompts) gets routed review + the owner's half. Delegate the mechanical half to the `verifier`
    subagent (or to a routed review session when the deliverer's policy closes sub-agents) — its
    time goes to PROBES on inputs the author never used; the suite is READ, not re-run: `make
-   test-check` → REUSE = read that log, RUN = run it once (the gate still runs it fresh); keep the
+   test-check` WITH THE GATE'S SELECTION (no `SEL`, or the SEL the gate ran — a receipt matches only
+   the identical selection, so a narrowed SEL never reuses the gate's run) → REUSE = read that log,
+   RUN = run it once (the gate still runs it fresh; on a team repo the gate runs `make test FROZEN=1`,
+   or other sessions' edits mid-run spoil its receipt); keep the
    owner's list to what only a human can do — and **SLICE that list before handing it over:** group
    the items that close on the SAME observation (one question, one screen, one restart serves all
    of them), write each item's OBSERVATION line (what the owner should SEE, not PASS/FAIL), and check

@@ -178,7 +178,9 @@ def test_inputs_changing_during_the_run_poison_the_receipt(repo):
         "def test_w():\n    open('src/mod.py', 'a').write('# edited mid-run\\n')\n")
     r = _run(repo)
     assert b"INPUTS CHANGED DURING THE RUN" in r.stdout
+    assert b"input src/mod.py changed while the tests ran" in r.stdout  # named, never anonymous
     assert _receipts(repo)[-1]["inputs_changed_during_run"] is True
+    assert _receipts(repo)[-1]["inputs_changed"] == ["src/mod.py"]
     assert _check(repo).returncode == 1
     # the case only this guard covers: the edit is reverted AFTER the run, so the tree matches
     # the receipt's (pre-run) fingerprint again — but the run itself saw the edited file
@@ -187,6 +189,74 @@ def test_inputs_changing_during_the_run_poison_the_receipt(repo):
     (repo / "tests" / "test_writer.py").write_text(
         "def test_w():\n    open('src/mod.py', 'a').write('# edited mid-run\\n')\n")
     assert _check(repo).returncode == 1
+
+
+# ------------------------------------------------------------------ frozen runs (team repos)
+FROZEN = {"KEEL_TEST_FROZEN": "1"}
+
+
+def _commit(repo):
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c")
+
+
+def test_a_frozen_run_is_not_spoiled_by_live_edits_made_while_it_runs(repo):
+    # another session edits the LIVE tree mid-run (the field case: a 19-min gate, never reusable)
+    (repo / "tests" / "test_writer.py").write_text(
+        "import os\n\ndef test_w():\n    open(os.path.join(os.environ['LIVE'], 'src', 'mod.py'), 'a')"
+        ".write('# edited mid-run\\n')\n")
+    _commit(repo)
+    r = _run(repo, env=dict(FROZEN, LIVE=str(repo)))
+    assert r.returncode == 0 and b"GREEN" in r.stdout and b"frozen tree" in r.stdout, r.stdout
+    rec = _receipts(repo)[-1]
+    assert rec["frozen"] is True and rec["inputs_changed_during_run"] is False
+    assert _check(repo).returncode == 1  # the live tree is not what was tested ...
+    _git(repo, "checkout", "--", "src/mod.py")
+    assert _check(repo).returncode == 0  # ... and once it is again, the receipt holds
+    wt = subprocess.run(["git", "-C", str(repo), "worktree", "list"], stdout=subprocess.PIPE).stdout
+    assert len(wt.splitlines()) == 1  # the throwaway worktree is gone
+    assert not list((repo / ".git" / "keel" / "frozen").glob("run-*"))
+
+
+def test_the_frozen_tree_holds_uncommitted_untracked_and_deleted_files(repo):
+    (repo / "tests" / "test_gone.py").write_text("def test_g():\n    assert False\n")
+    _commit(repo)
+    (repo / "tests" / "test_gone.py").unlink()  # deleted, not committed
+    (repo / "src" / "mod.py").write_text("X = 2\n")  # edited, not committed
+    (repo / "tests" / "test_a.py").write_text(
+        "import sys; sys.path.insert(0, 'src')\nimport mod\n\ndef test_x():\n    assert mod.X == 2\n")
+    (repo / "tests" / "test_new.py").write_text("def test_n():\n    pass\n")  # untracked
+    r = _run(repo, env=FROZEN)
+    assert r.returncode == 0, r.stdout
+    assert _receipts(repo)[-1]["passed"] == 2
+    assert _receipts(repo)[-1]["live_tree_moved_while_freezing"] is False
+    assert _check(repo).returncode == 0
+
+
+def test_ignored_data_is_read_live_and_its_change_is_caught(repo):
+    (repo / "ignored").mkdir()
+    (repo / "ignored" / "data.txt").write_text("a")
+    (repo / "tests" / "test_d.py").write_text(
+        "def test_d():\n    assert open('ignored/data.txt').read() == 'a'\n")
+    _commit(repo)
+    assert _run(repo, env=FROZEN).returncode == 0
+    assert _check(repo).returncode == 0
+    (repo / "ignored" / "data.txt").write_text("b")
+    out = _check(repo)
+    assert out.returncode == 1 and b"ignored/data.txt" in out.stdout
+
+
+def test_check_names_the_input_that_changed_since_the_receipt(repo):
+    assert _run(repo).returncode == 0
+    (repo / "src" / "mod.py").write_text("X = 1  # edited\n")
+    out = _check(repo)
+    assert out.returncode == 1 and b"inputs changed since it (src/mod.py)" in out.stdout, out.stdout
+
+
+def test_frozen_without_a_commit_refuses_and_runs_nothing(repo):
+    r = _run(repo, env=FROZEN)
+    assert r.returncode == 2 and b"nothing ran" in r.stdout
+    assert _receipts(repo) == []
 
 
 def test_no_tests_collected_is_not_green(repo):

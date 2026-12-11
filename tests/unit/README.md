@@ -91,7 +91,10 @@ the interpreter refuse reuse, the probe never runs repo code. Verdicts: red, all
 inputs-changed-mid-run (even if reverted) and log-disowned receipts are never reused; `-qq` and an
 ASCII stdout cannot blank or redden the trailer; `external_input` counted by pytest; owner waivers
 stay open until a green GATE run; worktrees share receipts with absolute log paths; non-git dirs
-work. `keel_netguard`: a swallowed blocked connect/lookup/sendmsg fails the test, an attempt in
+work; an inputs-changed verdict NAMES its file (run and check). FROZEN runs (team repos): a live edit
+made while the tests run does not spoil the receipt, the frozen tree holds uncommitted, untracked and
+deleted files, ignored data is read live and its change is caught, no commit → nothing runs, the
+throwaway worktree is removed; a uv venv without the user site skips the user-site case. `keel_netguard`: a swallowed blocked connect/lookup/sendmsg fails the test, an attempt in
 session teardown, at interpreter exit or in an xdist worker fails the RUN, a nested pytest does not
 inherit the report channel, and loopback, AF_UNIX, the own hostname and `@pytest.mark.network`
 (incl. its module fixtures) pass. Marked `slow` (nested pytest runs). Origin: two field projects

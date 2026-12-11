@@ -31,6 +31,10 @@
       "Bash(git diff:*)",
       "Bash(git log:*)",
       "Bash(make test)",
+      "Bash(make test SEL=:*)",
+      "Bash(make test FROZEN=:*)",
+      "Bash(make test-check:*)",
+      "Bash(make test-status)",
       "Bash(make lint)",
       "Bash(pytest:*)",
       "Bash(ruff:*)"

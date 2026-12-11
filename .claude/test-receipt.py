@@ -42,6 +42,16 @@ signature. A deliberate forgery of both is out of scope (that is misconduct, not
 Tests that read data OUTSIDE everything above (via a subprocess, a remote store) cannot be covered:
 mark them `@pytest.mark.external_input`; `check` names them and the command — the reviewer runs them.
 Receipts live in the git COMMON dir (shared by every worktree of the repo), never in the tree.
+
+FROZEN runs (`run --frozen`, `KEEL_TEST_FROZEN=1`, `make test FROZEN=1`) — for team repos, where
+other sessions edit the tree during a long gate run and every receipt came out "INPUTS CHANGED
+DURING THE RUN" (field: 13k tests, 19 min, never reusable). The run happens in a throwaway git
+worktree at HEAD with the working tree's uncommitted edits + untracked files copied in; git-IGNORED
+entries (.venv, .env, data) are symlinked to the live ones, except `+` input paths, which are copied.
+The receipt is keyed by what that frozen copy held, so `check` in the live tree says REUSE exactly
+when the live tree still equals it. Limits: submodule contents and absolute paths into the live
+tree (an editable install's .pth, an absolute selection) are read LIVE — mid-run edits there still
+mark the receipt changed, they never make it wrong.
 Python 3.8 compatible, stdlib only.
 """
 import argparse
@@ -251,8 +261,10 @@ def fingerprint_inputs(root, specs=None):
     files, note = list_inputs(root, specs if specs is not None else input_specs(root), walked)
     h = hashlib.sha256()
     external = False
+    entries = {}
     for rel in files:
         digest = _entry_digest(root, rel, walked=walked)
+        entries[rel] = digest
         h.update(os.fsencode(rel) + b"\0" + digest.encode() + b"\n")
         if not external and rel.endswith((".py", ".ini", ".toml", ".cfg")):
             try:
@@ -260,7 +272,15 @@ def fingerprint_inputs(root, specs=None):
                     external = EXTERNAL_MARK.encode() in fh.read()
             except OSError:
                 pass
-    return {"fp": h.hexdigest(), "files": len(files), "note": note, "external": external}
+    return {"fp": h.hexdigest(), "files": len(files), "note": note, "external": external,
+            "entries": entries}
+
+
+def input_diff(before, after):
+    """Input paths that appeared, vanished or changed between two fingerprints — so an
+    "inputs changed" verdict always NAMES its file (a nameless one cannot be fixed)."""
+    a, b = before.get("entries") or {}, after.get("entries") or {}
+    return sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
 
 
 def input_fingerprint(root, specs=None):
@@ -541,6 +561,97 @@ def read_set_drift(root, rec):
     return changed
 
 
+# ---------------------------------------------------------------- frozen tree
+def _frozen_base(root):
+    return os.path.join(os.path.dirname(store_dir(root)), "frozen")
+
+
+def _sweep_frozen(root, base):
+    """Remove frozen trees left by runs that died (their pid is gone); live runs keep theirs."""
+    for d in glob.glob(os.path.join(base, "run-*")):
+        try:
+            pid = int(os.path.basename(d).split("-")[1])
+            os.kill(pid, 0)
+            continue  # still running
+        except (ValueError, IndexError, ProcessLookupError):
+            pass
+        except PermissionError:
+            continue  # someone else's live process
+        shutil.rmtree(d, ignore_errors=True)
+    _git(root, "worktree", "prune")
+
+
+def _zlist(root, *args):
+    out = _git_bytes(root, *args)
+    return None if out is None else [os.fsdecode(f) for f in out.split(b"\0") if f]
+
+
+def _clear(dst):
+    if os.path.islink(dst) or os.path.isfile(dst):
+        os.remove(dst)
+    elif os.path.isdir(dst):
+        shutil.rmtree(dst)
+
+
+def _mirror(src, dst, copy):
+    """Make dst what src is now: a copy (copy=True) or a symlink to the live entry."""
+    _clear(dst)
+    if not os.path.lexists(src):
+        return  # deleted in the live tree → deleted in the frozen one
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if os.path.islink(src):
+        os.symlink(os.readlink(src), dst)
+    elif not copy and os.path.isdir(src):
+        # a REAL dir of links: git's `name/` ignore rules match directories, not a symlink to one
+        os.makedirs(dst)
+        for n in os.listdir(src):
+            if n not in CACHE_DIRS:
+                os.symlink(os.path.join(os.path.abspath(src), n), os.path.join(dst, n))
+    elif not copy:
+        os.symlink(os.path.abspath(src), dst)
+    elif os.path.isdir(src):
+        shutil.copytree(src, dst, symlinks=True, ignore=shutil.ignore_patterns(*CACHE_DIRS))
+    else:
+        shutil.copy2(src, dst)
+
+
+def freeze_tree(root, specs):
+    """A throwaway worktree holding the live tree's current state; (path, None) or (None, why)."""
+    if not (_git(root, "rev-parse", "--verify", "-q", "HEAD") or "").strip():
+        return None, "no commit to build the frozen tree from"
+    base = _frozen_base(root)
+    os.makedirs(base, exist_ok=True)
+    _sweep_frozen(root, base)
+    snap = os.path.join(base, "run-%d-%s" % (os.getpid(), time.strftime("%H%M%S")))
+    if _git(root, "worktree", "add", "--detach", "--quiet", snap, "HEAD") is None:
+        return None, "git worktree add failed"
+    try:
+        changed = _zlist(root, "diff", "--name-only", "--no-renames", "-z", "HEAD")
+        untracked = _zlist(root, "ls-files", "-z", "-o", "--exclude-standard")
+        ignored = _zlist(root, "ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory")
+        if changed is None or untracked is None or ignored is None:
+            raise OSError("git could not list the tree")
+        for rel in sorted(set(changed) | set(untracked)):
+            _mirror(os.path.join(root, rel), os.path.join(snap, rel), copy=True)
+        plus = [x[1:].strip("/") for x in specs if x.startswith("+")]
+        for rel in ignored:
+            rel = rel.rstrip("/")
+            if not rel or _is_cache(rel) or rel.split("/")[0] in CACHE_DIRS:
+                continue
+            copy = any(rel == q or rel.startswith(q + "/") or q.startswith(rel + "/") for q in plus)
+            _mirror(os.path.join(root, rel), os.path.join(snap, rel), copy=copy)
+    except (OSError, shutil.Error) as e:
+        drop_frozen(root, snap)
+        return None, "could not build the frozen tree: %s" % e
+    return snap, None
+
+
+def drop_frozen(root, snap):
+    if _git(root, "worktree", "remove", "--force", snap) is None:
+        shutil.rmtree(snap, ignore_errors=True)
+        _git(root, "worktree", "prune")
+
+
 # ---------------------------------------------------------------- receipts
 def parse_junit(path):
     try:
@@ -672,7 +783,27 @@ def _open_log(logdir):
 
 # ---------------------------------------------------------------- commands
 def cmd_run(args):
+    root = repo_root(args.root)
+    snap = None
+    if args.frozen:
+        snap, why = freeze_tree(root, selection_specs(root, list(args.selection or DEFAULT_SELECTION)
+                                                       + shlex.split(args.pytest)[1:]))
+        if snap is None:
+            say("test-receipt: --frozen: %s — nothing ran (drop --frozen to run in the live tree)" % why)
+            return 2
+    try:
+        return _run(args, snap)
+    finally:
+        if snap:
+            drop_frozen(root, snap)
+
+
+def _run(args, snap):
     root, pytest_cmd, raw, sel, specs, inputs, env_fp, env_detail = _context(args)
+    run_root = snap or root
+    live_fp = inputs["fp"]
+    if snap:  # the receipt vouches for what the FROZEN tree held — that is what was tested
+        inputs = fingerprint_inputs(snap, specs)
     network = "allowed" if args.allow_network else "blocked"
     logdir = os.path.join(root, "reports", "tests", _dt.date.today().isoformat())
     os.makedirs(logdir, exist_ok=True)
@@ -700,7 +831,7 @@ def cmd_run(args):
         lf.flush()
         t0 = time.time()
         try:
-            proc = subprocess.Popen(cmd, cwd=root, env=env, stdout=subprocess.PIPE,
+            proc = subprocess.Popen(cmd, cwd=run_root, env=env, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT)
         except OSError as e:
             lf.write("%s could not start pytest: %s\n" % (TRAILER, e))
@@ -716,7 +847,7 @@ def cmd_run(args):
             lf.write(line.decode("utf-8", "replace"))
         rc = proc.wait()
         dur = time.time() - t0
-        after = fingerprint_inputs(root, specs)
+        after = fingerprint_inputs(run_root, specs)
         counts = parse_junit(junit)
         try:
             os.remove(junit)
@@ -724,12 +855,13 @@ def cmd_run(args):
             pass
         reads, net_hits, early = read_channel(chan)
         skip = (os.path.realpath(store) + os.sep, os.path.realpath(logdir) + os.sep)
-        rs_files, rs_dirs = (read_set_state(root, *reads, skip_prefixes=skip, specs=specs)
+        rs_files, rs_dirs = (read_set_state(run_root, *reads, skip_prefixes=skip, specs=specs)
                              if reads else ({}, {}))
         mid_run = (changed_during_run(reads[0], reads[1],
-                                      {d for d in reads[1] if _key_path(root, d) in rs_dirs})
+                                      {d for d in reads[1] if _key_path(run_root, d) in rs_dirs})
                    if reads else [])
         shutil.rmtree(chan, ignore_errors=True)
+        moved_inputs = input_diff(inputs, after)
         changed = after["fp"] != inputs["fp"] or bool(mid_run)
         rec = {
             "version": VERSION, "kind": "run", "created": _now(), "by": args.by or "",
@@ -739,15 +871,17 @@ def cmd_run(args):
             "commit": commit, "branch": branch, "log": os.path.relpath(log, root), "log_abs": log,
             "worktree": root, "network_attempts_outside_tests": len(net_hits),
             "read_set": reads is not None and not early,
-            "loaded_before_read_set": [_key_path(root, p) for p in early[:20]],
-            "changed_mid_run": [_key_path(root, p) for p in mid_run[:20]],
+            "loaded_before_read_set": [_key_path(run_root, p) for p in early[:20]],
+            "changed_mid_run": [_key_path(run_root, p) for p in mid_run[:20]],
+            "inputs_changed": moved_inputs[:20],
+            "frozen": bool(snap), "live_tree_moved_while_freezing": bool(snap) and live_fp != inputs["fp"],
         }
         rec.update(counts or {"tests": 0, "passed": 0, "failed": 0, "errors": 0, "skipped": 0})
         rec["junit"] = counts is not None
         path = _write_record(store, rec, "run-" + rec["created"].replace(":", ""))
         if reads is not None and not early:  # the read set lives beside the receipt, loaded only for candidates
             with open(path[:-5] + ".reads.json", "w", encoding="utf-8") as fh:
-                json.dump({"reads": rs_files, "read_dirs": rs_dirs}, fh)
+                json.dump({"reads": rs_files, "read_dirs": rs_dirs, "inputs": inputs["entries"]}, fh)
             for old in sorted(glob.glob(os.path.join(store, "run-*.reads.json")))[:-KEEP_READSETS]:
                 try:
                     os.remove(old)
@@ -764,13 +898,19 @@ def cmd_run(args):
             summary += " · no read set recorded (keel_readset did not report) — not reusable"
         elif early:
             summary += (" · %s was loaded before the read set armed (ini addopts -p?) — its "
-                        "import-time reads are unseen, not reusable" % _key_path(root, early[0]))
+                        "import-time reads are unseen, not reusable" % _key_path(run_root, early[0]))
         else:
             summary += " · read set %d files, %d dirs" % (len(rs_files), len(rs_dirs))
         if net_hits:
             summary += " · NETWORK ATTEMPTED OUTSIDE ANY TEST (%s)" % net_hits[0][:120]
+        if snap:
+            summary += " · frozen tree" + (" (the live tree moved while it was built — the receipt "
+                                           "keys what was frozen)" if rec["live_tree_moved_while_freezing"] else "")
         if mid_run:
-            summary += " · %s changed while the tests ran" % _key_path(root, mid_run[0])
+            summary += " · %s changed while the tests ran" % _key_path(run_root, mid_run[0])
+        if moved_inputs:
+            summary += " · input %s changed while the tests ran%s" % (
+                moved_inputs[0], " (+%d more)" % (len(moved_inputs) - 1) if len(moved_inputs) > 1 else "")
         if changed:
             summary += " · INPUTS CHANGED DURING THE RUN — this receipt can never be reused"
         verdict = "GREEN" if is_green(rec) else "NOT GREEN"
@@ -841,7 +981,11 @@ def cmd_check(args):
     last = same_sel[-1]
     diffs = []
     if last.get("input_fp") != inputs["fp"]:
-        diffs.append("inputs changed since it (code/tests/config/lock)")
+        side = load_read_set(last) or {}
+        named = input_diff({"entries": side.get("inputs")}, inputs) if side.get("inputs") else []
+        diffs.append("inputs changed since it (%s)" % (
+            ", ".join(named[:5]) + (" +%d more" % (len(named) - 5) if len(named) > 5 else "")
+            if named else "code/tests/config/lock"))
     if last.get("env_fp") != env_fp:
         keys = sorted(k for k in set(env_detail) | set(last.get("env", {}))
                       if env_detail.get(k) != last.get("env", {}).get(k))
@@ -897,6 +1041,10 @@ def main(argv=None):
         p.add_argument("--allow-network", action="store_true",
                        help="do not load keel_netguard (recorded; never matches a blocked run)")
         if name == "run":
+            p.add_argument("--frozen", action="store_true",
+                           default=os.environ.get("KEEL_TEST_FROZEN", "") not in ("", "0"),
+                           help="run in a throwaway worktree frozen at the current tree (team repos: "
+                                "edits made during the run cannot spoil the receipt); $KEEL_TEST_FROZEN")
             p.add_argument("--by", default=os.environ.get("KEEL_AGENT", ""),
                            help="who ran it (default $KEEL_AGENT)")
         p.add_argument("selection", nargs=argparse.REMAINDER,

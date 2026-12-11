@@ -32,9 +32,12 @@ SEL ?= tests/
 # keys a receipt by inputs+env+selection. Narrow it with SEL (`make test SEL="tests/unit -k parser"`).
 # `test-check` is for review/GO: it RECOMPUTES the fingerprints, believes a receipt only while its
 # log still ends GREEN for it, and says REUSE (exit 0 — read that log) or RUN (exit 1).
-# Rationale, trust model + limits: .claude/test-receipt.py.
+# FROZEN=1 (team repos): run in a throwaway worktree frozen at the current tree, so edits other
+# sessions make during a long gate run cannot spoil its receipt. Rationale, trust model + limits:
+# .claude/test-receipt.py.
+FROZEN ?=
 test:  ## Run the suite FRESH (the gate) — log reports/tests/<date>/<time>-pytest.log + a receipt
-	@python3 .claude/test-receipt.py run --pytest "$(PYTEST)" -- $(SEL)
+	@python3 .claude/test-receipt.py run $(if $(FROZEN),--frozen) --pytest "$(PYTEST)" -- $(SEL)
 
 test-check:  ## Review/GO: green run of exactly this tree+env+selection? REUSE (read its log) or RUN
 	@python3 .claude/test-receipt.py check --pytest "$(PYTEST)" -- $(SEL)
