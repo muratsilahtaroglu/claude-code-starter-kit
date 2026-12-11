@@ -513,8 +513,13 @@ def test_netguard_fails_the_run_for_a_session_teardown_attempt(tmp_path):
 def test_user_site_packages_are_in_the_fingerprint(tmp_path):
     base = tmp_path / "ub"
     env = dict(os.environ, PYTHONUSERBASE=str(base))
-    site = subprocess.run([sys.executable, "-c", "import site; print(site.getusersitepackages())"],
-                          env=env, stdout=subprocess.PIPE, check=True).stdout.decode().strip()
+    out = subprocess.run([sys.executable, "-c",
+                          "import site; print(site.ENABLE_USER_SITE); print(site.getusersitepackages())"],
+                         env=env, stdout=subprocess.PIPE, check=True).stdout.decode().split("\n")
+    if out[0].strip() != "True":
+        # A venv without system site-packages never loads the user site: nothing to fingerprint.
+        pytest.skip("this interpreter does not load user site-packages")
+    site = out[1].strip()
     os.makedirs(site)
     dist = os.path.join(site, "fakedist-1.0.dist-info")
     os.makedirs(dist)
