@@ -196,7 +196,8 @@ Roles from then on:
   `reports/team/README.md` index — the team's review TODOLIST ("what's finished under @X" = the `[x]`
   lines in their section). Review ROUTING is the orchestrator's alone (the owner's main session, or
   the leader agent of an agent team): the deliverer never picks their own reviewer; the MECHANICAL
-  half (re-run the done-when, parity scripts, source reads) is delegated to a verifier
+  half (probes on unseen inputs, parity scripts, source reads — the suite is READ via `make
+  test-check`, never re-run per review; the gate runs it fresh) is delegated to a verifier
   subagent/reviewer whose written report flips the line to `verified — owner part: <…>`; the owner
   performs that one named human step (§10.41 probe included), then **accepts** (delete → owner's
   HANDOVER (a); index `closed <date> accepted`) or **rejects** (back to `## Now`, one reason line,

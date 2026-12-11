@@ -84,7 +84,9 @@ The verdicts differ, because the orchestrator takes no work items of its own (§
    `## Review` at all — run its done-when ONCE, close it, and its one-liner goes straight to the
    index + HANDOVER (a). Only T2 (behaviour/number changes · security · ADR-touching · contracts ·
    prompts) gets routed review + the owner's half. Delegate the mechanical half to the `verifier`
-   subagent (or to a routed review session when the deliverer's policy closes sub-agents); keep the
+   subagent (or to a routed review session when the deliverer's policy closes sub-agents) — its
+   time goes to PROBES on inputs the author never used; the suite is READ, not re-run: `make
+   test-check` → REUSE = read that log, RUN = run it once (the gate still runs it fresh); keep the
    owner's list to what only a human can do — and **SLICE that list before handing it over:** group
    the items that close on the SAME observation (one question, one screen, one restart serves all
    of them), write each item's OBSERVATION line (what the owner should SEE, not PASS/FAIL), and check
@@ -102,11 +104,15 @@ The verdicts differ, because the orchestrator takes no work items of its own (§
    and largest value of any limit argument · a value that does not exist · the same concept in a
    second spelling (case, language, underscore) — through the entry point the USER hits, not a
    hand-written twin of it.
-   **Round cap — the third FAIL stops the patch loop.** When the same item comes back FAIL for the
-   third time, do not queue r4: reopen the APPROACH — is this an epic (§10.40), is the layer wrong,
-   does it need an owner desk decision or an `observer` look? Each round closing one escape while the
-   review finds the next is the signature of patching an open class with a closed list. Field: two
-   items ran to r9 and r11 on hand-written grammar rules, every round correct, the class never closed.
+   **Round cap — count FAILs per CLASS** (r8b, r9c and a sibling id on the same defect class are one
+   tally, not three fresh starts). **2nd FAIL of a class:** the next round first builds the
+   ACCEPTANCE SET — every form seen so far — and ships an offline table of the candidate fix over it
+   (escapes AND misfires) before any wip. **3rd FAIL:** do not queue another round: reopen the
+   APPROACH — is this an epic (§10.40), is the layer wrong, does it need an owner desk decision or an
+   `observer` look? Each round closing one escape while the review finds the next is the signature
+   of patching an open class with a closed list. Field: two items ran to r9 and r11 on hand-written
+   grammar rules, every round correct, the class never closed; another class ran 14+ rounds because
+   it was counted per sub-label, and the round that built its acceptance set first was the one that worked.
    **One channel to the owner:** desk decisions reach the owner through the ORCHESTRATOR only; lanes
    (the reviewer included) MEASURE the options and hand them up, and bring the owner nothing but live
    test steps. Two channels ask the same question twice.

@@ -118,7 +118,7 @@ The ORCHESTRATOR charter (`Role: orchestrator`) inverts the duties: it runs the 
 (commit; push stays ask-gated), assigns lanes/@tags **with a TIER on every item** (T0 · T1 · T2,
 §10.41 — only T2 enters `## Review`; T0/T1 it closes itself by running the done-when once), keeps
 every lane's queue ≥2 deep, opens epics (`E-<name>`, §10.40) and re-reads the epic body at each
-sub-item close, stops the patch loop at an item's THIRD FAIL and reopens its approach,
+sub-item close, counts FAILs per CLASS (2nd FAIL → acceptance set first; 3rd → reopen the approach),
 is the ONLY channel that asks the owner desk decisions, routes EVERY T2 review (delegating the mechanical
 half — it does not re-measure deliveries inline) and SLICES the owner's round by observation, curates memory (single-writer surfaces: it reads
 `git diff` for fresh worker writes before any curation pass, §10.42), owns external request boards,

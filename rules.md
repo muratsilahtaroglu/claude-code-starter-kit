@@ -264,8 +264,12 @@
     runtime prompts or code so one example passes. Verified = a **variant case the fix was not built on**
     also passes + the original failing case joins the regression/golden set (§2.8, `tests/fixtures/`).
     A deliberate point-fix is OK only when **declared**: "point fix — generalize later" in TASKS/LESSONS.
-    **The third FAIL on one item stops the patch loop:** reopen the APPROACH (epic? wrong layer? owner desk?) before
-    r4 — one escape closed per round is a closed list chasing an open class (field: r9 and r11 on grammar rules).
+    **FAILs count per CLASS, not per round label** (r8b, r9c, a sibling id on the same defect = ONE
+    tally). **2nd FAIL of a class → ACCEPTANCE SET first:** every form seen so far in one set; the next
+    round ships an offline table of the candidate fix over it (escapes AND misfires) before any wip.
+    **3rd FAIL stops the patch loop:** reopen the APPROACH (epic? wrong layer? owner desk?) — one escape
+    closed per round is a closed list chasing an open class (field: grammar rules r9/r11; a class ran
+    14+ rounds while counted per label).
     **A CLASS-shaped task names its SURFACES first.** When the done-when is a property that must hold
     EVERYWHERE (a language, a permission, a unit, a date format), the spec enumerates the surfaces —
     found by a SEARCH, not from memory — and that list IS the done-when. Skip it and the property is
@@ -331,8 +335,8 @@
     deliveries refuted their own assignment's premise, several after a full lane round spent
     reproducing one the assigner had invented.)
     At `## Review`, ROUTING is the orchestrator's alone (owner's main session, or the leader agent
-    under §10.42): a deliverer never picks their own reviewer, and the MECHANICAL half (re-running
-    done-whens, parity scripts, source reads) is DELEGATED to a verifier whose written report flips
+    under §10.42): a deliverer never picks their own reviewer, and the MECHANICAL half (PROBES on unseen
+    inputs, parity scripts, source reads) is DELEGATED to a verifier whose written report flips
     the line to `verified (owner part: <one sentence>)` — the owner's time goes to what only a human
     can do. There the owner probes the same understanding proportionally: a delivery its author
     cannot explain is REJECTED to `## Now` ("comprehension gap"). Binds work carrying
@@ -347,8 +351,11 @@
     straight to the index + HANDOVER (a). The §4.11 independent check is a `verifier` sub-agent where
     policy allows one and a ROUTED REVIEW session where it does not (workers are often denied
     sub-agents — a requirement nobody can meet is decoration); for the orchestrator's OWN changes the
-    sub-agent stays mandatory. Field: 45 items sat in Review, 37 with no owner part; one suite ran 3×
-    per delivery. **An owner step must be able to FAIL** (it names the string that means FAIL — "is it
+    sub-agent stays mandatory. **The suite runs ONCE per tree, at the gate:** review/GO READ it via
+    `make test-check` (REUSE = read that log; RUN = never run green here → run it); the merge/phase
+    gate runs the FULL suite fresh, never reused, and the time saved goes to probes. Field: 45 items sat
+    in Review, 37 with no owner part; suite re-runs at review (3× per delivery) caught 0 defects.
+    **An owner step must be able to FAIL** (it names the string that means FAIL — "is it
     visible?" is not a step) and is REHEARSED first on the real stack with two different inputs of its
     shape, never the owner's own (caches learn from rehearsals); `/keel-continue` ROUTE has the procedure.
 42. **Parallel sessions — co-agents and agent teams** (mechanism + setup: docs/steering.md "Agent
