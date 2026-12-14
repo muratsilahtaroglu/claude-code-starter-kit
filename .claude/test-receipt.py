@@ -34,7 +34,8 @@ WHAT A RECEIPT IS KEYED BY — three layers:
      (PYTEST_ADDOPTS, PYTHONPATH, …) + $KEEL_TEST_ENV_KEYS — secret-named keys as unset/empty/set,
      others as a short hash with any `user:pass@` stripped; `.env` and secret-named files as
      size+mtime only (never read); the full pytest command; the interpreter (venv path kept, the
-     worktree root written as `<root>` so worktrees sharing a venv key alike) and its
+     worktree root written as `<root>` so worktrees LINKING one venv key alike; the venv's real
+     location stays in, so trees each holding their own venv key apart) and its
      installed distributions incl. the user site. An interpreter hidden behind a wrapper
      (poetry/uv run, a `#!/bin/sh` script) cannot be identified → `check` refuses to reuse.
 
@@ -428,6 +429,11 @@ def env_fingerprint(root, environ, pytest_cmd, probe_packages=True):
     py = python_of(pytest_cmd)
     detail["<pytest-command>"] = _tree_relative(" ".join(pytest_cmd), root)
     detail["<python>"] = _tree_relative(py, root) or "unresolved"
+    if py:  # the venv's REAL location, NOT tree-relative: trees LINKING one venv key alike, trees
+        # each holding their own (same versions, maybe patched content) key apart
+        venv = os.path.dirname(os.path.dirname(os.path.abspath(py)))
+        if os.path.isfile(os.path.join(venv, "pyvenv.cfg")):
+            detail["<venv>"] = os.path.realpath(venv)
     if probe_packages:
         detail["<packages>"] = packages_fingerprint(py, tempfile.gettempdir(), root)
     blob = json.dumps(detail, sort_keys=True).encode()

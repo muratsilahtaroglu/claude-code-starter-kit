@@ -10,7 +10,9 @@
 !scratch
 !research
 # Memory files change on EVERY board sync — as inputs they voided every receipt between a delivery
-# and its review (field). Out of the key; a test that READS one is still caught by the read set.
+# and its review (field). Out of the key; a test that open()s one is still caught by the read set —
+# but NOT a read made by a SUBPROCESS (a hook run via bash, `cat`, `git show`): if a test of yours
+# reads one that way, keep that file keyed (delete its line), or a change there gives a false REUSE.
 !TASKS.md
 !HANDOVER.md
 !LESSONS.md

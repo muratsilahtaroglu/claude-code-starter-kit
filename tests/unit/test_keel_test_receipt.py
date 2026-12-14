@@ -310,6 +310,20 @@ def test_an_excluded_memory_file_voids_a_receipt_only_if_a_test_read_it(repo, re
         assert out.returncode == 0, out.stdout
 
 
+def test_an_excluded_memory_file_read_at_import_time_still_voids_the_receipt(repo):
+    # field: a helper module reads PLAN.md at IMPORT, during collection — before any test runs
+    (repo / ".claude").mkdir()
+    (repo / ".claude" / "keel-test-inputs").write_text(".\n!reports\n!PLAN.md\n")
+    (repo / "PLAN.md").write_text("## v1\n")
+    (repo / "src" / "fresh.py").write_text("from pathlib import Path\nIDS = Path('PLAN.md').read_text().split()\n")
+    (repo / "tests" / "test_f.py").write_text(
+        "import sys; sys.path.insert(0, 'src')\nimport fresh\n\ndef test_f():\n    assert fresh.IDS[1] == 'v1'\n")
+    assert _run(repo).returncode == 0
+    (repo / "PLAN.md").write_text("## v2\n")
+    out = _check(repo)
+    assert out.returncode == 1 and b"PLAN.md" in out.stdout, out.stdout
+
+
 def test_check_names_the_input_that_changed_since_the_receipt(repo):
     assert _run(repo).returncode == 0
     (repo / "src" / "mod.py").write_text("X = 1  # edited\n")
@@ -691,6 +705,19 @@ def test_two_worktrees_linking_one_venv_share_an_env_key(repo, tmp_path_factory)
     os.remove(str(wt / ".venv"))
     os.symlink(str(other), str(wt / ".venv"))
     assert tr.env_fingerprint(str(wt), {}, [str(wt / ".venv" / "bin" / "python"), "-m", "pytest"])[0] != keys[0]
+
+
+def test_two_worktrees_each_with_its_own_venv_never_share_an_env_key(repo, tmp_path_factory):
+    # verifier: same name==version list, different CONTENT (a hand-patched or VCS-installed dist)
+    # — with only `<root>` in the key the two trees keyed alike; the venv's REAL location keys apart
+    _commit(repo)
+    wt = tmp_path_factory.mktemp("lane") / "wt"
+    _git(repo, "worktree", "add", "-q", "--detach", str(wt))
+    keys = []
+    for root in (repo, wt):
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(root / ".venv")], check=True)
+        keys.append(tr.env_fingerprint(str(root), {}, [str(root / ".venv" / "bin" / "python"), "-m", "pytest"])[0])
+    assert keys[0] != keys[1]
 
 
 def test_ignored_local_config_override_counts_by_default(repo):
