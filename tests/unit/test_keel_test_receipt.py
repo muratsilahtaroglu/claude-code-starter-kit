@@ -247,6 +247,32 @@ def test_ignored_data_is_read_live_and_its_change_is_caught(repo):
     assert out.returncode == 1 and b"ignored/data.txt" in out.stdout
 
 
+@pytest.mark.parametrize("frozen", [False, True])
+def test_an_untracked_nested_repo_is_linked_when_frozen_and_keys_like_the_live_one(repo, frozen):
+    # field: ~20 untracked nested repos (archive + git-init trees, ~13k files each) — git lists each
+    # as ONE `dir/` entry; the frozen build crashed on it ("File exists"), so FROZEN never ran there
+    nest = repo / "tests" / "vendor"
+    nest.mkdir()
+    (nest / "data.txt").write_text("a")
+    _git(nest, "init", "-q")
+    _git(nest, "add", "data.txt")
+    _git(nest, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "n")
+    (repo / "tests" / "test_v.py").write_text(
+        "def test_v():\n    assert open('tests/vendor/data.txt').read() == 'a'\n")
+    _git(repo, "add", "src", "tests/test_a.py", "tests/test_v.py", ".gitignore")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c")
+    (nest / "sub").mkdir()  # a SUBDIR: linked, git would list it as an untracked file
+    (nest / "sub" / "x.txt").write_text("x")
+    r = _run(repo, env=FROZEN if frozen else None)
+    assert r.returncode == 0 and b"GREEN" in r.stdout, r.stdout
+    assert _check(repo).returncode == 0  # the frozen tree keys exactly like the live one
+    assert not list((repo / ".git" / "keel" / "frozen").glob("run-*"))  # mirror gone ...
+    assert (nest / ".git" / "HEAD").is_file() and (nest / "sub" / "x.txt").is_file()  # ... live kept
+    (nest / "data.txt").write_text("b")  # a nested repo inside the inputs still keys the receipt
+    out = _check(repo)
+    assert out.returncode == 1 and b"tests/vendor/" in out.stdout, out.stdout
+
+
 def test_check_names_the_input_that_changed_since_the_receipt(repo):
     assert _run(repo).returncode == 0
     (repo / "src" / "mod.py").write_text("X = 1  # edited\n")

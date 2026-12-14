@@ -52,6 +52,8 @@ other sessions edit the tree during a long gate run and every receipt came out "
 DURING THE RUN" (field: 13k tests, 19 min, never reusable). The run happens in a throwaway git
 worktree at HEAD with the working tree's uncommitted edits + untracked files copied in; git-IGNORED
 entries (.venv, .env, data) are symlinked to the live ones, except `+` input paths, which are copied.
+An untracked NESTED repo (git lists it as one `dir/` entry) is linked too — a real dir of links,
+`.git` included — never copied (field: ~20 such trees of ~13k files each); it keys as the live repo.
 The receipt is keyed by what that frozen copy held, so `check` in the live tree says REUSE exactly
 when the live tree still equals it. The frozen tree holds the live BYTES (copied, not checked out —
 eol/LFS filters and assume-unchanged edits would differ) and the live INDEX (staged rm/mv/add).
@@ -63,7 +65,7 @@ RELATIVE symlink pointing outside the repo dangles in the frozen tree (the run g
 closed); an UNREADABLE tracked file or ignored dir stops --frozen before anything runs; empty
 untracked dirs are not carried over (git lists none) — a test listing one sees it absent, and the
 read set records that, so the live dir never reuses that run. Not throwaway: git-IGNORED entries
-are LINKS to the live ones, so a test writing there writes the live tree, as without --frozen.
+and nested repos are LINKS to the live ones, so a test writing there writes the live tree, as without --frozen.
 Python 3.8 compatible, stdlib only.
 """
 import argparse
@@ -249,6 +251,26 @@ def _file_digest(path):
     return h.hexdigest()
 
 
+def _linked_repo(p):
+    """The live repo a frozen mirror links to, else None. The mirror (freeze_tree) is a real dir
+    whose EVERY entry, `.git` included, links into one live nested repo; git still sees a nested
+    repo there, but would list its linked subdirs as untracked files and key differently."""
+    try:
+        names = os.listdir(p)
+        if ".git" not in names:
+            return None
+        target = os.path.dirname(os.readlink(os.path.join(p, ".git")))
+        if not os.path.isabs(target):
+            return None
+        for n in names:
+            q = os.path.join(p, n)
+            if not os.path.islink(q) or os.readlink(q) != os.path.join(target, n):
+                return None
+        return target
+    except OSError:  # `.git` not a link, or unreadable
+        return None
+
+
 def _entry_digest(root, rel, depth=0, walked=()):
     p = os.path.join(root, rel)
     name = os.path.basename(rel)
@@ -264,6 +286,7 @@ def _entry_digest(root, rel, depth=0, walked=()):
         except OSError:
             return prefix + "unreadable"
     if os.path.isdir(p) and depth < 3:  # a submodule (gitlink) or a symlinked directory
+        p = _linked_repo(p) or p  # a frozen run's mirror of a nested repo keys as the repo itself
         # HEAD only of a repo whose ROOT this dir is (a submodule / nested repo): a plain dir — a
         # symlinked .venv into another checkout — would report the ENCLOSING repo's HEAD, so every
         # commit there voided every receipt here (field: lane trees linking the main repo's .venv)
@@ -684,7 +707,11 @@ def freeze_tree(root, specs):
         if listed is None or ignored is None:
             raise OSError("git could not list the tree")
         for rel in sorted(set(listed)):
-            _mirror(os.path.join(root, rel), os.path.join(snap, rel), copy=True)
+            # `dir/` = an untracked nested repo: LINKED (a real dir of links, `.git` included, so
+            # git still sees a nested repo) — copying would duplicate its whole tree every run
+            nested = rel.endswith("/")
+            rel = rel.rstrip("/")
+            _mirror(os.path.join(root, rel), os.path.join(snap, rel), copy=not nested)
         plus = [x[1:].strip("/") for x in specs if x.startswith("+")]
         for rel in ignored:
             rel = rel.rstrip("/")
