@@ -33,7 +33,8 @@ WHAT A RECEIPT IS KEYED BY — three layers:
   3. ENV fingerprint (secret-less): keys in .env.example + ENV + pytest/python knobs
      (PYTEST_ADDOPTS, PYTHONPATH, …) + $KEEL_TEST_ENV_KEYS — secret-named keys as unset/empty/set,
      others as a short hash with any `user:pass@` stripped; `.env` and secret-named files as
-     size+mtime only (never read); the full pytest command; the interpreter (venv path kept) and its
+     size+mtime only (never read); the full pytest command; the interpreter (venv path kept, the
+     worktree root written as `<root>` so worktrees sharing a venv key alike) and its
      installed distributions incl. the user site. An interpreter hidden behind a wrapper
      (poetry/uv run, a `#!/bin/sh` script) cannot be identified → `check` refuses to reuse.
 
@@ -382,7 +383,21 @@ _PROBE = ("import sys, site\ntry:\n    import importlib.metadata as m\nexcept Im
           " for d in m.distributions())) if m else []\nprint(' '.join(ds))\n")
 
 
-def packages_fingerprint(py, cwd=None):
+def _tree_relative(text, root):
+    """`root` (as given and realpath'd) → `<root>`: two worktrees of one repo, each linking its own
+    `.venv` to the same venv, must key alike (field: every reviewer tree said "environment differs").
+    The venv's identity stays in the key — its packages and the path INSIDE the tree."""
+    if not root or text is None:
+        return text
+    for r in sorted({os.path.abspath(root), os.path.realpath(root)}, key=len, reverse=True):
+        if isinstance(text, bytes):
+            text = re.sub(re.escape(os.fsencode(r)) + rb"(?=[/'\\\s,\]]|$)", b"<root>", text)
+        else:
+            text = re.sub(re.escape(r) + r"(?=[/\s]|$)", "<root>", text)
+    return text
+
+
+def packages_fingerprint(py, cwd=None, root=None):
     if not py:
         return "unresolved"
     try:
@@ -392,7 +407,7 @@ def packages_fingerprint(py, cwd=None):
                              stderr=subprocess.DEVNULL, timeout=60, check=True).stdout
     except (OSError, subprocess.SubprocessError):
         return "unprobed"
-    return hashlib.sha256(out).hexdigest()[:16]
+    return hashlib.sha256(_tree_relative(out, root)).hexdigest()[:16]
 
 
 def env_fingerprint(root, environ, pytest_cmd, probe_packages=True):
@@ -411,10 +426,10 @@ def env_fingerprint(root, environ, pytest_cmd, probe_packages=True):
         st = os.stat(dotenv)  # stat only — the content is never read
         detail[".env"] = "stat:%d:%d" % (st.st_size, st.st_mtime_ns)
     py = python_of(pytest_cmd)
-    detail["<pytest-command>"] = " ".join(pytest_cmd)
-    detail["<python>"] = py or "unresolved"
+    detail["<pytest-command>"] = _tree_relative(" ".join(pytest_cmd), root)
+    detail["<python>"] = _tree_relative(py, root) or "unresolved"
     if probe_packages:
-        detail["<packages>"] = packages_fingerprint(py, tempfile.gettempdir())
+        detail["<packages>"] = packages_fingerprint(py, tempfile.gettempdir(), root)
     blob = json.dumps(detail, sort_keys=True).encode()
     return hashlib.sha256(blob).hexdigest(), detail
 

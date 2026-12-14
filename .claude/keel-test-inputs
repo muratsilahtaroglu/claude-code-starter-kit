@@ -9,3 +9,9 @@
 !reports
 !scratch
 !research
+# Memory files change on EVERY board sync — as inputs they voided every receipt between a delivery
+# and its review (field). Out of the key; a test that READS one is still caught by the read set.
+!TASKS.md
+!HANDOVER.md
+!LESSONS.md
+!PLAN.md

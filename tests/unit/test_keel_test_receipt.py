@@ -291,6 +291,25 @@ def test_a_live_dir_shaped_like_a_frozen_mirror_still_keys_as_itself(repo, tmp_p
     assert tr.input_fingerprint(str(repo))[0] != fp
 
 
+@pytest.mark.parametrize("reads_it", [False, True])
+def test_an_excluded_memory_file_voids_a_receipt_only_if_a_test_read_it(repo, reads_it):
+    # the kit's inputs file excludes the memory files a board sync rewrites (field: every
+    # delivery→review gap voided the receipt) — the read set must still catch a test reading one
+    (repo / ".claude").mkdir()
+    (repo / ".claude" / "keel-test-inputs").write_text(".\n!reports\n!TASKS.md\n")
+    (repo / "TASKS.md").write_text("## Now\n")
+    if reads_it:
+        (repo / "tests" / "test_t.py").write_text(
+            "def test_t():\n    assert open('TASKS.md').read().startswith('## Now')\n")
+    assert _run(repo).returncode == 0
+    (repo / "TASKS.md").write_text("## Now\n- [ ] synced\n")
+    out = _check(repo)
+    if reads_it:
+        assert out.returncode == 1 and b"TASKS.md" in out.stdout, out.stdout
+    else:
+        assert out.returncode == 0, out.stdout
+
+
 def test_check_names_the_input_that_changed_since_the_receipt(repo):
     assert _run(repo).returncode == 0
     (repo / "src" / "mod.py").write_text("X = 1  # edited\n")
@@ -647,6 +666,31 @@ def test_venv_python_is_not_collapsed_to_the_base_interpreter(tmp_path):
     vpy = str(venv / "bin" / "python")
     assert tr.python_of([vpy, "-m", "pytest"]) == vpy
     assert tr.packages_fingerprint(vpy) != tr.packages_fingerprint(sys.executable)
+
+
+def test_two_worktrees_linking_one_venv_share_an_env_key(repo, tmp_path_factory):
+    # field: lane and reviewer trees each link `.venv` to one venv — the key held each tree's
+    # ABSOLUTE interpreter path (and sys.prefix/sys.path in the probe), so no tree ever reused
+    shared = tmp_path_factory.mktemp("venv") / "v"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(shared)], check=True)
+    _commit(repo)
+    wt = tmp_path_factory.mktemp("lane") / "wt"
+    _git(repo, "worktree", "add", "-q", "--detach", str(wt))
+    keys, pkgs = [], []
+    for root in (repo, wt):
+        os.symlink(str(shared), str(root / ".venv"))
+        cmd = [str(root / ".venv" / "bin" / "python"), "-m", "pytest"]
+        fp, detail = tr.env_fingerprint(str(root), {}, cmd)
+        keys.append(fp)
+        pkgs.append(detail["<packages>"])
+        assert detail["<python>"] == "<root>/.venv/bin/python", detail
+    assert keys[0] == keys[1] and "unprobed" not in pkgs
+    other = tmp_path_factory.mktemp("venv2") / "v"  # a DIFFERENT venv at the same relative path
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", "--system-site-packages", str(other)],
+                   check=True)
+    os.remove(str(wt / ".venv"))
+    os.symlink(str(other), str(wt / ".venv"))
+    assert tr.env_fingerprint(str(wt), {}, [str(wt / ".venv" / "bin" / "python"), "-m", "pytest"])[0] != keys[0]
 
 
 def test_ignored_local_config_override_counts_by_default(repo):
