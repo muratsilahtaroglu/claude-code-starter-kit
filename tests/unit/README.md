@@ -86,7 +86,7 @@ parametrize over a glob that gains a case file, a SQLite db, a temp-dir file (di
 in-repo symlink), and a file read then rewritten all count; a file that changed or vanished WHILE
 the tests ran (content hashed after the run would lie) poisons the receipt. Env: the full pytest command,
 `PYTEST_ADDOPTS`/`PYTHONPATH`, the venv's own interpreter and its packages incl. the user site, no
-secret value stored (`*_PW`, `*_DSN`; `user:pass@` stripped), `.env` stat-only, wrappers that hide
+secret value stored (`*_PW`, `*_DSN`; `user:pass@` stripped), `.env` as a salted HMAC (an identical copy in another worktree keys alike, the value is never stored), wrappers that hide
 the interpreter refuse reuse, the probe never runs repo code. Verdicts: red, all-skipped,
 inputs-changed-mid-run (even if reverted) and log-disowned receipts are never reused; `-qq` and an
 ASCII stdout cannot blank or redden the trailer; `external_input` counted by pytest; owner waivers

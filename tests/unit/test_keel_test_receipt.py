@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import socket
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -125,17 +126,51 @@ def test_env_fingerprint_never_holds_a_secret_value(repo):
     assert tr.env_fingerprint(str(repo), dict(env, MODEL_NAME="small"), ["pytest"])[0] != fp
 
 
-def test_dotenv_is_stat_only_never_read(repo):
+def test_dotenv_keys_by_salted_content_never_by_value_or_mtime(repo):
     dotenv = repo / ".env"
-    dotenv.write_text("SECRET=abc\n")
+    dotenv.write_text("SECRET=abc123\n")
+    fp, detail = tr.env_fingerprint(str(repo), {}, ["pytest"])
+    assert detail[".env"].startswith("secret-hmac:") and "abc123" not in json.dumps(detail)
+    os.utime(str(dotenv), ns=(1, 1))  # touched, same bytes: same key
+    assert tr.env_fingerprint(str(repo), {}, ["pytest"])[0] == fp
+    dotenv.write_text("SECRET=xyz789\n")  # a rotated value of the SAME length: a new key
+    assert tr.env_fingerprint(str(repo), {}, ["pytest"])[0] != fp
+    salt = repo / ".git" / "keel" / "secret-salt"
+    assert salt.stat().st_mode & 0o777 == 0o600 and len(salt.read_bytes()) == 32
+    unsalted = __import__("hashlib").sha256(b"SECRET=xyz789\n").hexdigest()[:24]
+    assert unsalted not in json.dumps(tr.env_fingerprint(str(repo), {}, ["pytest"])[1])
     os.chmod(str(dotenv), 0)
-    try:
-        fp, detail = tr.env_fingerprint(str(repo), {}, ["pytest"])  # unreadable: must not matter
-        assert detail[".env"].startswith("stat:") and "abc" not in json.dumps(detail)
-        os.utime(str(dotenv), ns=(1, 1))
-        assert tr.env_fingerprint(str(repo), {}, ["pytest"])[0] != fp
+    try:  # unreadable: a token of its own, no crash
+        assert tr.env_fingerprint(str(repo), {}, ["pytest"])[1][".env"] == "secret:unreadable"
     finally:
         os.chmod(str(dotenv), 0o600)
+
+
+def test_an_identical_dotenv_in_another_worktree_keys_alike(repo, tmp_path_factory):
+    # field: the reviewer's tree got its own .env copy — size+mtime said "environment differs"
+    _commit(repo)
+    wt = tmp_path_factory.mktemp("lane") / "wt"
+    _git(repo, "worktree", "add", "-q", "--detach", str(wt))
+    (repo / ".env").write_text("CH_API_KEY=k1\n")
+    (wt / ".env").write_text("CH_API_KEY=k1\n")
+    os.utime(str(wt / ".env"), ns=(5, 5))
+    key = lambda r: tr.env_fingerprint(str(r), {}, ["pytest"])[0]
+    assert key(repo) == key(wt)
+    (wt / ".env").write_text("CH_API_KEY=k2\n")
+    assert key(repo) != key(wt)
+
+
+def test_a_test_reading_dotenv_is_keyed_by_its_content_not_its_mtime(repo):
+    (repo / ".env").write_text("A=1\n")
+    (repo / "tests" / "test_e.py").write_text(
+        "def test_e():\n    assert open('.env').read().startswith('A=')\n")
+    assert _run(repo).returncode == 0
+    assert "A=1" not in json.dumps(_reads(repo))
+    os.utime(str(repo / ".env"), ns=(7, 7))
+    assert _check(repo).returncode == 0  # touched only
+    (repo / ".env").write_text("A=2\n")
+    out = _check(repo)
+    assert out.returncode == 1 and b".env" in out.stdout and b"A=2" not in out.stdout, out.stdout
 
 
 def test_selection_noise_flags_do_not_change_the_key(repo):
@@ -322,6 +357,19 @@ def test_an_excluded_memory_file_read_at_import_time_still_voids_the_receipt(rep
     (repo / "PLAN.md").write_text("## v2\n")
     out = _check(repo)
     assert out.returncode == 1 and b"PLAN.md" in out.stdout, out.stdout
+
+
+def test_the_kits_gitignore_ignores_a_venv_that_is_a_symlink(repo, tmp_path_factory):
+    # field: `.venv/` matched the main tree's real dir but not a worktree's `.venv` SYMLINK, so
+    # main → worktree said "inputs changed since it (.venv)"
+    kit = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    shutil.copy(os.path.join(kit, ".gitignore"), str(repo / ".gitignore"))
+    (repo / ".claude").mkdir()
+    (repo / ".claude" / "keel-test-inputs").write_text(".\n")
+    fp = tr.input_fingerprint(str(repo))
+    for name in (".venv", "venv"):
+        os.symlink(str(tmp_path_factory.mktemp("v")), str(repo / name))
+    assert tr.input_fingerprint(str(repo)) == fp
 
 
 def test_check_names_the_input_that_changed_since_the_receipt(repo):

@@ -32,8 +32,10 @@ WHAT A RECEIPT IS KEYED BY — three layers:
      by subprocesses, stdlib/site-packages (covered by 3).
   3. ENV fingerprint (secret-less): keys in .env.example + ENV + pytest/python knobs
      (PYTEST_ADDOPTS, PYTHONPATH, …) + $KEEL_TEST_ENV_KEYS — secret-named keys as unset/empty/set,
-     others as a short hash with any `user:pass@` stripped; `.env` and secret-named files as
-     size+mtime only (never read); the full pytest command; the interpreter (venv path kept, the
+     others as a short hash with any `user:pass@` stripped; `.env` and secret-named files as a
+     salted HMAC of their content (read in memory; the value is never stored or printed; the
+     salt is a random 0600 key in git-common-dir/keel, shared by the repo's worktrees, so an
+     identical .env copy in another worktree keys alike); the full pytest command; the interpreter (venv path kept, the
      worktree root written as `<root>` so worktrees LINKING one venv key alike; the venv's real
      location stays in, so trees each holding their own prefix key apart) and its
      installed distributions incl. the user site. An interpreter hidden behind a wrapper
@@ -76,6 +78,7 @@ import argparse
 import datetime as _dt
 import glob
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -155,6 +158,50 @@ def store_dir(root):
     return os.path.join(root, ".keel", "test-receipts")
 
 
+_SALTS = {}
+
+
+def _salt(root):
+    """A random per-repo key, 0600, in the shared store's parent (git-common-dir/keel): every
+    worktree of the repo uses the same one, nothing outside this machine ever sees it."""
+    d = os.path.dirname(store_dir(root))
+    p = os.path.join(d, "secret-salt")
+    if p not in _SALTS:
+        for _ in range(5):
+            try:
+                with open(p, "rb") as fh:
+                    k = fh.read()
+                if len(k) == 32:
+                    break
+            except FileNotFoundError:
+                os.makedirs(d, exist_ok=True)
+                try:
+                    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                except FileExistsError:
+                    continue  # another run is writing it — read theirs
+                with os.fdopen(fd, "wb") as fh:
+                    k = os.urandom(32)
+                    fh.write(k)
+                break
+            time.sleep(0.05)  # a half-written key from a concurrent run
+        else:
+            raise OSError("unusable secret salt: " + p)
+        _SALTS[p] = k
+    return _SALTS[p]
+
+
+def secret_token(root, path):
+    """A secret-named file (.env, *.key, …): its CONTENT keys the receipt, as a salted HMAC read in
+    memory — the value is never stored or printed, and the salt makes the token useless off this
+    machine. (It used to be size+mtime: every worktree's own copy of an identical .env differed.)"""
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return "secret:unreadable"
+    return "secret-hmac:" + hmac.new(_salt(root), data, hashlib.sha256).hexdigest()[:24]
+
+
 def input_specs(root):
     p = os.path.join(root, ".claude", "keel-test-inputs")
     if not os.path.isfile(p):
@@ -211,7 +258,7 @@ def _outside(root, spec):
 def list_inputs(root, specs, walked=None):
     """Relative paths (str, surrogate-escaped for non-UTF-8 names) + a note when git was unusable.
     `walked` (a set, optional) receives the files git did NOT vouch for — ignored files under `+`
-    paths and anything outside the repo; only those get the secret-name stat-only treatment."""
+    paths and anything outside the repo; only those get the secret-name salted-HMAC treatment."""
     walked = set() if walked is None else walked
     inc = [s.lstrip("+") for s in specs if not s.startswith("!")]
     ignored_too = [s[1:] for s in specs if s.startswith("+")]
@@ -269,8 +316,7 @@ def _entry_digest(root, rel, depth=0, walked=()):
     p = os.path.join(root, rel)
     name = os.path.basename(rel)
     if rel in walked and SECRET_FILE.search(name) and os.path.isfile(p) and name != ".env.example":
-        st = os.stat(p)  # a secret-named file: stat only, content never read
-        return "secret-stat:%d:%d" % (st.st_size, st.st_mtime_ns)
+        return secret_token(root, p)  # a secret-named file: a salted HMAC, never the value
     prefix = ""
     if os.path.islink(p):
         prefix = "link:" + os.readlink(p) + ":"
@@ -424,8 +470,7 @@ def env_fingerprint(root, environ, pytest_cmd, probe_packages=True):
             detail[k] = "sha:" + hashlib.sha256(clean.encode("utf-8", "surrogateescape")).hexdigest()[:12]
     dotenv = os.path.join(root, ".env")
     if os.path.exists(dotenv):
-        st = os.stat(dotenv)  # stat only — the content is never read
-        detail[".env"] = "stat:%d:%d" % (st.st_size, st.st_mtime_ns)
+        detail[".env"] = secret_token(root, dotenv)  # salted HMAC of the content, never the value
     py = python_of(pytest_cmd)
     detail["<pytest-command>"] = _tree_relative(" ".join(pytest_cmd), root)
     detail["<python>"] = _tree_relative(py, root) or "unresolved"
@@ -494,12 +539,11 @@ def _abs(root, key):
     return key if os.path.isabs(key) else os.path.join(os.path.realpath(root), key)
 
 
-def file_state(path):
+def file_state(path, root):
     name = os.path.basename(path)
     try:
         if SECRET_FILE.search(name) and name != ".env.example":
-            st = os.stat(path)  # e.g. a test that loads .env: stat only, content never read
-            return "secret-stat:%d:%d" % (st.st_size, st.st_mtime_ns)
+            return secret_token(root, path)  # e.g. a test that loads .env: never the value
         return _file_digest(path)
     except OSError:
         return "missing"
@@ -587,7 +631,7 @@ def read_set_state(root, files, dirs, skip_prefixes=(), specs=()):
     for p in sorted(files):
         if any(os.path.abspath(p).startswith(s) for s in skip_prefixes):
             continue
-        out_f[_key_path(root, p)] = file_state(p)
+        out_f[_key_path(root, p)] = file_state(p, root)
     for d in sorted(dirs):
         if any(os.path.abspath(d).startswith(s) for s in skip_prefixes):
             continue
@@ -616,7 +660,7 @@ def read_set_drift(root, rec):
     rec = side
     changed = []
     for key, st in sorted((rec.get("reads") or {}).items()):
-        if file_state(_abs(root, key)) != st:
+        if file_state(_abs(root, key), root) != st:
             changed.append(key)
     for key, st in sorted((rec.get("read_dirs") or {}).items()):
         if dir_state(_abs(root, key)) != st:
