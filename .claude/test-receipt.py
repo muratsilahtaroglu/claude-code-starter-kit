@@ -116,10 +116,14 @@ def say(text=""):
 
 
 # ---------------------------------------------------------------- git + paths
+_GIT_ENV = {k: v for k, v in os.environ.items()  # a git HOOK exports these: they would pin every
+            if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}  # `-C dir` to one repo
+
+
 def _git_bytes(root, *args):
     try:
         out = subprocess.run(["git", "-C", root] + list(args), stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, check=True)
+                             stderr=subprocess.DEVNULL, check=True, env=_GIT_ENV)
     except (OSError, subprocess.CalledProcessError):
         return None
     return out.stdout

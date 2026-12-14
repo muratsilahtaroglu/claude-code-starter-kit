@@ -442,6 +442,13 @@ def test_a_symlinked_dir_into_another_repo_does_not_key_on_that_repos_head(repo,
     (main / "f.txt").write_text("2")
     _commit(main)  # a commit in the OTHER repo
     assert tr.input_fingerprint(str(repo))[0] == fp1
+    # run from a git hook (GIT_DIR exported): the same answer, never the hook repo's HEAD
+    e = dict(os.environ, GIT_DIR=str(repo / ".git"))
+    out = subprocess.run([sys.executable, "-c", "import importlib.util as u, sys; "
+                          "s = u.spec_from_file_location('t', sys.argv[1]); m = u.module_from_spec(s); "
+                          "s.loader.exec_module(m); print(m.input_fingerprint(sys.argv[2])[0])",
+                          TOOL, str(repo)], env=e, stdout=subprocess.PIPE, check=True)
+    assert out.stdout.decode().strip() == fp1
 
 
 def test_frozen_without_a_commit_refuses_and_runs_nothing(repo):
