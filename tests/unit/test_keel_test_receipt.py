@@ -160,6 +160,41 @@ def test_an_identical_dotenv_in_another_worktree_keys_alike(repo, tmp_path_facto
     assert key(repo) != key(wt)
 
 
+def test_a_fifo_dotenv_is_never_opened(repo):
+    # verifier: a secret manager may serve .env as a named pipe — reading it blocked forever
+    os.mkfifo(str(repo / ".env"))
+    r = subprocess.run([sys.executable, TOOL, "--root", str(repo), "check", "--pytest", PYTEST, "--", "tests"],
+                       cwd=str(repo), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+    assert r.returncode == 1 and b"Traceback" not in r.stdout, r.stdout
+    assert tr.env_fingerprint(str(repo), {}, ["pytest"])[1][".env"] == "secret:not-a-file"
+
+
+def test_a_short_salt_is_replaced_and_an_unusable_store_runs_instead_of_crashing(repo):
+    (repo / ".env").write_text("A=1\n")
+    salt = repo / ".git" / "keel" / "secret-salt"
+    salt.parent.mkdir(parents=True)
+    salt.write_bytes(b"short")  # a crash between create and write
+    os.utime(str(salt), (1, 1))
+    assert _run(repo).returncode == 0 and len(salt.read_bytes()) == 32
+    assert _check(repo).returncode == 0
+    os.chmod(str(salt), 0)  # unreadable (another user's 0600 salt in a shared repo)
+    try:
+        out = _check(repo)
+        assert out.returncode == 1 and b"Traceback" not in out.stdout, out.stdout
+    finally:
+        os.chmod(str(salt), 0o600)
+
+
+def test_a_secret_file_git_lists_is_never_keyed_by_a_plain_hash(repo):
+    # verifier: an untracked, NOT ignored secret-named file got an unsalted sha256 — testable offline
+    (repo / "tests" / "my_secret.txt").write_text("hunter2\n")
+    fp, n = tr.input_fingerprint(str(repo))
+    plain = __import__("hashlib").sha256(b"hunter2\n").hexdigest()
+    assert plain not in json.dumps(tr.fingerprint_inputs(str(repo)), default=str)
+    (repo / "tests" / "my_secret.txt").write_text("hunter3\n")  # still content-keyed
+    assert tr.input_fingerprint(str(repo))[0] != fp
+
+
 def test_a_test_reading_dotenv_is_keyed_by_its_content_not_its_mtime(repo):
     (repo / ".env").write_text("A=1\n")
     (repo / "tests" / "test_e.py").write_text(

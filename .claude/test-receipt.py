@@ -159,47 +159,69 @@ def store_dir(root):
 
 
 _SALTS = {}
+SALT_GRACE_S = 5  # a short salt younger than this may still be being written by a concurrent run
 
 
 def _salt(root):
     """A random per-repo key, 0600, in the shared store's parent (git-common-dir/keel): every
-    worktree of the repo uses the same one, nothing outside this machine ever sees it."""
+    worktree of the repo uses the same one, nothing outside this machine ever sees it. None when
+    it cannot be read or made — the caller then keys UNMATCHABLY (a RUN, never a crash)."""
     d = os.path.dirname(store_dir(root))
     p = os.path.join(d, "secret-salt")
-    if p not in _SALTS:
-        for _ in range(5):
+    if p in _SALTS:
+        return _SALTS[p]
+    k = None
+    try:
+        for _ in range(40):
             try:
                 with open(p, "rb") as fh:
-                    k = fh.read()
-                if len(k) == 32:
-                    break
+                    got = fh.read(64)
             except FileNotFoundError:
                 os.makedirs(d, exist_ok=True)
                 try:
                     fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 except FileExistsError:
-                    continue  # another run is writing it — read theirs
+                    continue  # another run created it a moment ago — read theirs
                 with os.fdopen(fd, "wb") as fh:
                     k = os.urandom(32)
                     fh.write(k)
                 break
-            time.sleep(0.05)  # a half-written key from a concurrent run
-        else:
-            raise OSError("unusable secret salt: " + p)
-        _SALTS[p] = k
-    return _SALTS[p]
+            if len(got) == 32:
+                k = got
+                break
+            if time.time() - os.path.getmtime(p) > SALT_GRACE_S:  # left short by a crash/full disk
+                tmp = "%s.%d.tmp" % (p, os.getpid())
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(os.urandom(32))
+                os.replace(tmp, p)  # atomic: a reader sees the old file or the whole new one
+                continue
+            time.sleep(0.05)  # a concurrent run is still writing it
+    except OSError:
+        k = None  # unreadable / unwritable store
+    _SALTS[p] = k
+    return k
 
 
 def secret_token(root, path):
     """A secret-named file (.env, *.key, …): its CONTENT keys the receipt, as a salted HMAC read in
-    memory — the value is never stored or printed, and the salt makes the token useless off this
-    machine. (It used to be size+mtime: every worktree's own copy of an identical .env differed.)"""
+    memory in chunks — the value is never stored or printed, and the salt makes the token useless
+    off this machine. (It used to be size+mtime: every worktree's own copy of an identical .env
+    differed.) Only a REGULAR file is read — a named pipe (a secret manager's .env) is never
+    opened, it would block or consume the stream."""
+    if not os.path.isfile(path):
+        return "secret:not-a-file" if os.path.lexists(path) else "missing"
+    salt = _salt(root)
+    if salt is None:  # no usable salt: a token nothing else can ever equal → RUN, not a false REUSE
+        return "secret:unkeyable:" + os.urandom(8).hex()
+    h = hmac.new(salt, digestmod=hashlib.sha256)
     try:
         with open(path, "rb") as fh:
-            data = fh.read()
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
     except OSError:
         return "secret:unreadable"
-    return "secret-hmac:" + hmac.new(_salt(root), data, hashlib.sha256).hexdigest()[:24]
+    return "secret-hmac:" + h.hexdigest()[:24]
 
 
 def input_specs(root):
@@ -258,7 +280,8 @@ def _outside(root, spec):
 def list_inputs(root, specs, walked=None):
     """Relative paths (str, surrogate-escaped for non-UTF-8 names) + a note when git was unusable.
     `walked` (a set, optional) receives the files git did NOT vouch for — ignored files under `+`
-    paths and anything outside the repo; only those get the secret-name salted-HMAC treatment."""
+    paths and anything outside the repo (the secret-name salted HMAC covers every secret-named
+    file, listed or walked)."""
     walked = set() if walked is None else walked
     inc = [s.lstrip("+") for s in specs if not s.startswith("!")]
     ignored_too = [s[1:] for s in specs if s.startswith("+")]
@@ -315,7 +338,7 @@ def _linked_repo(p):
 def _entry_digest(root, rel, depth=0, walked=()):
     p = os.path.join(root, rel)
     name = os.path.basename(rel)
-    if rel in walked and SECRET_FILE.search(name) and os.path.isfile(p) and name != ".env.example":
+    if SECRET_FILE.search(name) and os.path.isfile(p) and name != ".env.example":
         return secret_token(root, p)  # a secret-named file: a salted HMAC, never the value
     prefix = ""
     if os.path.islink(p):
