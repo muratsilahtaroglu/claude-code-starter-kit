@@ -8,6 +8,7 @@ import os
 import socket
 import shutil
 import subprocess
+import time
 import sys
 import textwrap
 import threading
@@ -181,8 +182,41 @@ def test_a_short_salt_is_replaced_and_an_unusable_store_runs_instead_of_crashing
     try:
         out = _check(repo)
         assert out.returncode == 1 and b"Traceback" not in out.stdout, out.stdout
+        assert b"secret salt" in out.stdout and b"unusable" in out.stdout  # the real cause, named
+        r = _run(repo)  # a run meanwhile stays GREEN — no phantom "inputs changed during the run"
+        assert r.returncode == 0 and b"NOT GREEN" not in r.stdout and b"GREEN" in r.stdout, r.stdout
     finally:
         os.chmod(str(salt), 0o600)
+
+
+def test_racing_runs_on_a_stale_short_salt_all_end_on_one_salt(repo):
+    # verifier: each racer replaced the short salt itself — some kept a salt no longer on disk
+    (repo / ".env").write_text("A=1\n")
+    salt = repo / ".git" / "keel" / "secret-salt"
+    salt.parent.mkdir(parents=True)
+    code = ("import importlib.util,sys,time;s=importlib.util.spec_from_file_location('t',%r);"
+            "m=importlib.util.module_from_spec(s);s.loader.exec_module(m);"
+            "time.sleep(max(0,float(sys.argv[1])-time.time()));"
+            "print(m.secret_token(%r,%r))") % (TOOL, str(repo), str(repo / ".env"))
+    for _ in range(5):
+        salt.write_bytes(b"short")
+        os.utime(str(salt), (1, 1))
+        go = str(time.time() + 1.0)
+        ps = [subprocess.Popen([sys.executable, "-c", code, go], stdout=subprocess.PIPE) for _ in range(8)]
+        toks = {p.communicate(timeout=60)[0].strip() for p in ps}
+        assert len(toks) == 1 and len(salt.read_bytes()) == 32, toks
+
+
+def test_a_salt_that_is_a_symlink_is_never_followed(repo, tmp_path):
+    (repo / ".env").write_text("A=1\n")
+    victim = tmp_path / "victim.txt"
+    victim.write_bytes(b"x" * 32)  # 32 bytes: would be ACCEPTED as a salt if the link were followed
+    salt = repo / ".git" / "keel" / "secret-salt"
+    salt.parent.mkdir(parents=True)
+    os.symlink(str(victim), str(salt))
+    out = _check(repo)
+    assert b"Traceback" not in out.stdout and b"unusable" in out.stdout, out.stdout
+    assert victim.read_bytes() == b"x" * 32 and os.path.islink(str(salt))
 
 
 def test_a_secret_file_git_lists_is_never_keyed_by_a_plain_hash(repo):

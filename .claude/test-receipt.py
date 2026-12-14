@@ -160,22 +160,24 @@ def store_dir(root):
 
 _SALTS = {}
 SALT_GRACE_S = 5  # a short salt younger than this may still be being written by a concurrent run
+_EPHEMERAL = os.urandom(32)  # stand-in when no salt is usable: consistent within ONE process only
 
 
 def _salt(root):
     """A random per-repo key, 0600, in the shared store's parent (git-common-dir/keel): every
-    worktree of the repo uses the same one, nothing outside this machine ever sees it. None when
-    it cannot be read or made — the caller then keys UNMATCHABLY (a RUN, never a crash)."""
+    worktree of the repo uses the same one, nothing outside this machine ever sees it. Created
+    only by O_EXCL (never through a link); a salt left short by a crash is moved aside by ONE
+    rename (a single racer wins) so the next creator is again the only one. When no salt is
+    usable, a per-process key: run-internal comparisons hold, nothing matches across runs → RUN."""
     d = os.path.dirname(store_dir(root))
     p = os.path.join(d, "secret-salt")
     if p in _SALTS:
         return _SALTS[p]
-    k = None
+    k, why = None, ""
     try:
-        for _ in range(40):
+        for _ in range(60):
             try:
-                with open(p, "rb") as fh:
-                    got = fh.read(64)
+                fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
             except FileNotFoundError:
                 os.makedirs(d, exist_ok=True)
                 try:
@@ -186,19 +188,31 @@ def _salt(root):
                     k = os.urandom(32)
                     fh.write(k)
                 break
+            with os.fdopen(fd, "rb") as fh:
+                got = fh.read(64)
+                st = os.fstat(fh.fileno())
             if len(got) == 32:
                 k = got
                 break
-            if time.time() - os.path.getmtime(p) > SALT_GRACE_S:  # left short by a crash/full disk
-                tmp = "%s.%d.tmp" % (p, os.getpid())
-                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(fd, "wb") as fh:
-                    fh.write(os.urandom(32))
-                os.replace(tmp, p)  # atomic: a reader sees the old file or the whole new one
+            if time.time() - st.st_mtime > SALT_GRACE_S:  # left short by a crash / a full disk
+                try:
+                    cur = os.stat(p)
+                    if (cur.st_ino, cur.st_dev) == (st.st_ino, st.st_dev):  # still that short file
+                        os.rename(p, "%s.stale.%d" % (p, os.getpid()))
+                        os.remove("%s.stale.%d" % (p, os.getpid()))
+                except FileNotFoundError:
+                    pass  # another run moved it first
                 continue
             time.sleep(0.05)  # a concurrent run is still writing it
-    except OSError:
-        k = None  # unreadable / unwritable store
+        else:
+            why = "still short after waiting"
+    except OSError as e:
+        why = e.strerror or type(e).__name__
+    if k is None:
+        print("test-receipt: secret salt %s unusable (%s) — secret files key only within this "
+              "process, so no receipt is reused until it is fixed (delete it to regenerate)"
+              % (p, why or "unknown"), file=sys.stderr)
+        k = _EPHEMERAL
     _SALTS[p] = k
     return k
 
@@ -211,10 +225,7 @@ def secret_token(root, path):
     opened, it would block or consume the stream."""
     if not os.path.isfile(path):
         return "secret:not-a-file" if os.path.lexists(path) else "missing"
-    salt = _salt(root)
-    if salt is None:  # no usable salt: a token nothing else can ever equal → RUN, not a false REUSE
-        return "secret:unkeyable:" + os.urandom(8).hex()
-    h = hmac.new(salt, digestmod=hashlib.sha256)
+    h = hmac.new(_salt(root), digestmod=hashlib.sha256)
     try:
         with open(path, "rb") as fh:
             for chunk in iter(lambda: fh.read(1 << 20), b""):
