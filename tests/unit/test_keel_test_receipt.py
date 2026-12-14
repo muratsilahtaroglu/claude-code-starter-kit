@@ -720,6 +720,19 @@ def test_two_worktrees_each_with_its_own_venv_never_share_an_env_key(repo, tmp_p
     assert keys[0] != keys[1]
 
 
+def test_in_tree_interpreters_without_pyvenv_cfg_key_apart(repo, tmp_path_factory):
+    # verifier: a conda-style / legacy prefix (no pyvenv.cfg) inside each tree keyed alike
+    _commit(repo)
+    wt = tmp_path_factory.mktemp("lane") / "wt"
+    _git(repo, "worktree", "add", "-q", "--detach", str(wt))
+    keys = []
+    for root in (repo, wt):
+        (root / "env" / "bin").mkdir(parents=True)
+        os.symlink(sys.executable, str(root / "env" / "bin" / "python"))
+        keys.append(tr.env_fingerprint(str(root), {}, [str(root / "env" / "bin" / "python"), "-m", "pytest"])[0])
+    assert keys[0] != keys[1]
+
+
 def test_ignored_local_config_override_counts_by_default(repo):
     (repo / ".gitignore").write_text("ignored/\nconfig/local.yaml\n")
     (repo / "config").mkdir()
