@@ -53,7 +53,9 @@ DURING THE RUN" (field: 13k tests, 19 min, never reusable). The run happens in a
 worktree at HEAD with the working tree's uncommitted edits + untracked files copied in; git-IGNORED
 entries (.venv, .env, data) are symlinked to the live ones, except `+` input paths, which are copied.
 An untracked NESTED repo (git lists it as one `dir/` entry) is linked too — a real dir of links,
-`.git` included — never copied (field: ~20 such trees of ~13k files each); it keys as the live repo.
+`.git` included — never copied (field: ~20 such trees of ~13k files each); it keys as the live repo
+(so a mid-run edit THERE still marks the run changed — no isolation for nested repos), and what a
+run creates at its top level (__pycache__, a new file) lands in the throwaway mirror.
 The receipt is keyed by what that frozen copy held, so `check` in the live tree says REUSE exactly
 when the live tree still equals it. The frozen tree holds the live BYTES (copied, not checked out —
 eol/LFS filters and assume-unchanged edits would differ) and the live INDEX (staged rm/mv/add).
@@ -65,7 +67,7 @@ RELATIVE symlink pointing outside the repo dangles in the frozen tree (the run g
 closed); an UNREADABLE tracked file or ignored dir stops --frozen before anything runs; empty
 untracked dirs are not carried over (git lists none) — a test listing one sees it absent, and the
 read set records that, so the live dir never reuses that run. Not throwaway: git-IGNORED entries
-and nested repos are LINKS to the live ones, so a test writing there writes the live tree, as without --frozen.
+and nested repos' contents are LINKS to the live ones, so a test writing there writes the live tree, as without --frozen.
 Python 3.8 compatible, stdlib only.
 """
 import argparse
@@ -251,24 +253,14 @@ def _file_digest(path):
     return h.hexdigest()
 
 
+_MIRRORS = {}  # abs path of a frozen run's nested-repo mirror -> the live repo it links to
+
+
 def _linked_repo(p):
-    """The live repo a frozen mirror links to, else None. The mirror (freeze_tree) is a real dir
-    whose EVERY entry, `.git` included, links into one live nested repo; git still sees a nested
-    repo there, but would list its linked subdirs as untracked files and key differently."""
-    try:
-        names = os.listdir(p)
-        if ".git" not in names:
-            return None
-        target = os.path.dirname(os.readlink(os.path.join(p, ".git")))
-        if not os.path.isabs(target):
-            return None
-        for n in names:
-            q = os.path.join(p, n)
-            if not os.path.islink(q) or os.readlink(q) != os.path.join(target, n):
-                return None
-        return target
-    except OSError:  # `.git` not a link, or unreadable
-        return None
+    """The live repo a frozen mirror stands for, else None. Known by REGISTRATION (freeze_tree),
+    never by shape: a run writes real entries into the mirror (__pycache__, new files), and a
+    live dir that merely LOOKS like a mirror must still key as itself."""
+    return _MIRRORS.get(os.path.abspath(p).rstrip(os.sep))
 
 
 def _entry_digest(root, rel, depth=0, walked=()):
@@ -706,12 +698,16 @@ def freeze_tree(root, specs):
         ignored = _zlist(root, "ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory")
         if listed is None or ignored is None:
             raise OSError("git could not list the tree")
+        nests = []
         for rel in sorted(set(listed)):
             # `dir/` = an untracked nested repo: LINKED (a real dir of links, `.git` included, so
             # git still sees a nested repo) — copying would duplicate its whole tree every run
             nested = rel.endswith("/")
             rel = rel.rstrip("/")
             _mirror(os.path.join(root, rel), os.path.join(snap, rel), copy=not nested)
+            if nested:
+                nests.append(rel)
+                _MIRRORS[os.path.abspath(os.path.join(snap, rel))] = os.path.abspath(os.path.join(root, rel))
         plus = [x[1:].strip("/") for x in specs if x.startswith("+")]
         for rel in ignored:
             rel = rel.rstrip("/")
@@ -719,6 +715,8 @@ def freeze_tree(root, specs):
             # are linked like any ignored entry, so a test listing one sees the live listing
             if not rel or any(x in FROZEN_SKIP for x in rel.split("/")) or rel.endswith((".pyc", ".pyo")):
                 continue
+            if any(rel.startswith(n + "/") for n in nests):
+                continue  # below a linked nested repo: mirroring it would write THROUGH the links
             copy = any(rel == q or rel.startswith(q + "/") or q.startswith(rel + "/") for q in plus)
             _mirror(os.path.join(root, rel), os.path.join(snap, rel), copy=copy)
     except (OSError, shutil.Error) as e:

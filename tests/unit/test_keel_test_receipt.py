@@ -257,8 +257,11 @@ def test_an_untracked_nested_repo_is_linked_when_frozen_and_keys_like_the_live_o
     _git(nest, "init", "-q")
     _git(nest, "add", "data.txt")
     _git(nest, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "n")
+    (nest / "vmod.py").write_text("V = 1\n")  # IMPORTED: the run writes __pycache__ into the mirror
+    _git(nest, "add", "vmod.py")
     (repo / "tests" / "test_v.py").write_text(
-        "def test_v():\n    assert open('tests/vendor/data.txt').read() == 'a'\n")
+        "import sys; sys.path.insert(0, 'tests/vendor')\nimport vmod\n\n"
+        "def test_v():\n    assert vmod.V == 1 and open('tests/vendor/data.txt').read() == 'a'\n")
     _git(repo, "add", "src", "tests/test_a.py", "tests/test_v.py", ".gitignore")
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c")
     (nest / "sub").mkdir()  # a SUBDIR: linked, git would list it as an untracked file
@@ -271,6 +274,21 @@ def test_an_untracked_nested_repo_is_linked_when_frozen_and_keys_like_the_live_o
     (nest / "data.txt").write_text("b")  # a nested repo inside the inputs still keys the receipt
     out = _check(repo)
     assert out.returncode == 1 and b"tests/vendor/" in out.stdout, out.stdout
+
+
+def test_a_live_dir_shaped_like_a_frozen_mirror_still_keys_as_itself(repo, tmp_path_factory):
+    other = tmp_path_factory.mktemp("other")
+    _git(other, "init", "-q")
+    for n in ("a", "b"):
+        (other / n).write_text(n)
+    _commit(other)
+    lk = repo / "tests" / "lk"
+    lk.mkdir()
+    for n in (".git", "a", "b"):  # every entry an absolute link into one repo — a mirror's SHAPE
+        os.symlink(str(other / n), str(lk / n))
+    fp = tr.input_fingerprint(str(repo))[0]
+    (lk / "b").unlink()  # its own listing changed; the repo it points into did not
+    assert tr.input_fingerprint(str(repo))[0] != fp
 
 
 def test_check_names_the_input_that_changed_since_the_receipt(repo):
