@@ -168,7 +168,10 @@ def _salt(root):
     worktree of the repo uses the same one, nothing outside this machine ever sees it. Created
     only by O_EXCL (never through a link); a salt left short by a crash is moved aside by ONE
     rename (a single racer wins) so the next creator is again the only one. When no salt is
-    usable, a per-process key: run-internal comparisons hold, nothing matches across runs → RUN."""
+    usable, a per-process key: run-internal comparisons hold, nothing matches across runs → RUN.
+    Known limit: runs racing to recover a short salt can, in a stat→rename window, still move a
+    fresh salt aside — the cost is one spurious RUN, never a false REUSE (tokens under different
+    keys never match)."""
     d = os.path.dirname(store_dir(root))
     p = os.path.join(d, "secret-salt")
     if p in _SALTS:
@@ -177,11 +180,11 @@ def _salt(root):
     try:
         for _ in range(60):
             try:
-                fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
             except FileNotFoundError:
                 os.makedirs(d, exist_ok=True)
                 try:
-                    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
                 except FileExistsError:
                     continue  # another run created it a moment ago — read theirs
                 with os.fdopen(fd, "wb") as fh:
@@ -197,9 +200,15 @@ def _salt(root):
             if time.time() - st.st_mtime > SALT_GRACE_S:  # left short by a crash / a full disk
                 try:
                     cur = os.stat(p)
-                    if (cur.st_ino, cur.st_dev) == (st.st_ino, st.st_dev):  # still that short file
+                    # still THAT short file: inode AND size AND mtime — a freed inode number is
+                    # handed straight to the next creator, whose file is young
+                    ident = lambda x: (x.st_ino, x.st_dev, x.st_size, x.st_mtime_ns)
+                    if ident(cur) == ident(st):
                         os.rename(p, "%s.stale.%d" % (p, os.getpid()))
-                        os.remove("%s.stale.%d" % (p, os.getpid()))
+                        try:
+                            os.remove("%s.stale.%d" % (p, os.getpid()))
+                        except OSError:
+                            pass  # a leftover aside-file is never read
                 except FileNotFoundError:
                     pass  # another run moved it first
                 continue
