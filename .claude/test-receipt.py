@@ -42,6 +42,10 @@ signature. A deliberate forgery of both is out of scope (that is misconduct, not
 Tests that read data OUTSIDE everything above (via a subprocess, a remote store) cannot be covered:
 mark them `@pytest.mark.external_input`; `check` names them and the command — the reviewer runs them.
 Receipts live in the git COMMON dir (shared by every worktree of the repo), never in the tree.
+So a review reads a lane's receipt only from a tree of the SAME repo: build lane/review trees with
+`git worktree add` — a `git archive` + `git init` copy is another repo with an empty store (RUN).
+The env layer is keyed as the gate saw it: a key set EMPTY (`CH_API_KEY=`) is not an UNSET one —
+run `check` through the same Makefile/env as the gate, or it says "environment differs".
 
 FROZEN runs (`run --frozen`, `KEEL_TEST_FROZEN=1`, `make test FROZEN=1`) — for team repos, where
 other sessions edit the tree during a long gate run and every receipt came out "INPUTS CHANGED
@@ -256,7 +260,12 @@ def _entry_digest(root, rel, depth=0, walked=()):
         except OSError:
             return prefix + "unreadable"
     if os.path.isdir(p) and depth < 3:  # a submodule (gitlink) or a symlinked directory
-        head = (_git(p, "rev-parse", "HEAD") or "").strip()
+        # HEAD only of a repo whose ROOT this dir is (a submodule / nested repo): a plain dir — a
+        # symlinked .venv into another checkout — would report the ENCLOSING repo's HEAD, so every
+        # commit there voided every receipt here (field: lane trees linking the main repo's .venv)
+        top = (_git(p, "rev-parse", "--show-toplevel") or "").strip()
+        same = bool(top) and os.path.realpath(top) == os.path.realpath(p)
+        head = (_git(p, "rev-parse", "HEAD") or "").strip() if same else ""
         files, _ = list_inputs(p, ["."])
         h = hashlib.sha256(head.encode())
         for f in files:

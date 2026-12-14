@@ -427,6 +427,23 @@ def test_a_listed_file_turning_into_a_dir_invalidates(repo):
     assert out.returncode == 1 and b"data/plugins" in out.stdout, out.stdout
 
 
+def test_a_symlinked_dir_into_another_repo_does_not_key_on_that_repos_head(repo, tmp_path_factory):
+    # field: lane trees link the main checkout's .venv; hashing it ran `git rev-parse HEAD` inside
+    # the link, got the MAIN repo's HEAD, and every main commit voided every lane receipt
+    main = tmp_path_factory.mktemp("main")
+    _git(main, "init", "-q")
+    (main / ".gitignore").write_text("venvdir/\n")
+    (main / "venvdir").mkdir()
+    (main / "venvdir" / "marker").write_text("v")
+    (main / "f.txt").write_text("1")
+    _commit(main)
+    os.symlink(str(main / "venvdir"), str(repo / "src" / "venv"))
+    fp1 = tr.input_fingerprint(str(repo))[0]
+    (main / "f.txt").write_text("2")
+    _commit(main)  # a commit in the OTHER repo
+    assert tr.input_fingerprint(str(repo))[0] == fp1
+
+
 def test_frozen_without_a_commit_refuses_and_runs_nothing(repo):
     r = _run(repo, env=FROZEN)
     assert r.returncode == 2 and b"nothing ran" in r.stdout
