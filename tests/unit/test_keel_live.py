@@ -545,3 +545,12 @@ def test_reserved_ports_lists_in_one_string(tmp_path, reserved):
 def test_unreadable_reserved_ports_fail_closed(tmp_path, reserved, capsys):
     assert server.serve(str(tmp_path), 18999, str(tmp_path / "s.json"), "en", reserved=reserved) == 1
     assert "unreadable" in capsys.readouterr().out
+
+
+def test_a_filesystem_without_hard_links_still_writes(proj, monkeypatch):
+    def no_link(*a):
+        raise PermissionError(1, "Operation not permitted")
+    monkeypatch.setattr(live.os, "link", no_link)
+    p = live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    assert json.loads(Path(p).read_text())["id"] == "CT-1215-1"
+    assert sorted(x.name for x in Path(p).parent.iterdir()) == ["round.json"]

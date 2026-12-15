@@ -420,7 +420,13 @@ def new_round(root: str, draft: dict, author: str, today: Optional[str] = None) 
             fh.write(body)
             fh.flush()
             os.fsync(fh.fileno())
-        os.link(tmp, final)          # appears whole or not at all, and never over an existing file
+        try:
+            os.link(tmp, final)      # appears whole or not at all, and never over an existing file
+        except FileExistsError:
+            raise
+        except OSError:              # no hard links (exFAT, some network mounts): exclusive create
+            with open(final, "x", encoding="utf-8") as fh:
+                fh.write(body)
         os.remove(tmp)
     except BaseException:
         for f in (tmp, final):
