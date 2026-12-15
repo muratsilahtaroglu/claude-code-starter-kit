@@ -1510,11 +1510,13 @@ def _payload(p, **kw):
     return kw
 
 
-def _tool(p, name, cwd=None, **inp):
+def _tool(p, name, cwd=None, ts=None, to=None, **inp):
     """Append one assistant tool call to the transcript, in Claude Code's JSONL shape."""
     rec = {"type": "assistant", "cwd": str(cwd or p),
            "message": {"content": [{"type": "tool_use", "name": name, "input": inp}]}}
-    with open(_tr(p), "a") as fh:
+    if ts:
+        rec["timestamp"] = ts
+    with open(to or _tr(p), "a") as fh:
         fh.write(json.dumps(rec) + "\n")
 
 
@@ -1889,10 +1891,10 @@ def test_the_transcript_is_read_incrementally(tmp_path):
     p = _tr_project(tmp_path)
     _start(p, "sid-lead")
     store = next((p / ".git" / "keel" / "session-tree").glob("*.json"))
-    first = json.loads(store.read_text())["offsets"][str(_tr(p))]
+    first = json.loads(store.read_text())["offsets"][str(_tr(p))][0]
     _tool(p, "Bash", command="ls")
     _check(p, "sid-lead")
-    assert json.loads(store.read_text())["offsets"][str(_tr(p))] == _tr(p).stat().st_size > first
+    assert json.loads(store.read_text())["offsets"][str(_tr(p))][0] == _tr(p).stat().st_size > first
 
 
 def test_without_a_transcript_any_head_move_counts_conservatively(tmp_path):
@@ -1958,3 +1960,90 @@ def test_found_work_survives_a_truncated_or_replaced_transcript(tmp_path):
     assert _check(p, "sid-lead") == "stale"
     _tr(p).write_text("")
     assert _check(p, "sid-lead") == "stale"
+
+
+# Round 2 on the transcript approach. Acceptance set for "which files are this session's record"
+# (2nd FAIL of the class, rules §10.39) — on-disk census of every layout:
+#   <sid>.jsonl · <sid>/subagents/agent-*.jsonl · <sid>/subagents/workflows/wf_*/agent-*.jsonl
+#   (+ workflows/wf_*/journal.jsonl, no tool calls)
+
+@pytest.mark.parametrize("rel", ["subagents/agent-a1.jsonl",
+                                 "subagents/workflows/wf_x1/agent-b2.jsonl"])
+def test_every_subagent_transcript_layout_is_read(tmp_path, rel):
+    p = _tr_project(tmp_path)
+    _start(p, "sid-lead")
+    f = _tr(p).with_suffix("") / rel
+    f.parent.mkdir(parents=True)
+    _tool(p, "Bash", to=f, command="git commit -am fix")
+    assert _check(p, "sid-lead") == "stale", rel
+
+
+def test_a_forked_session_does_not_inherit_its_parent_s_work(tmp_path):
+    """--fork-session copies the parent's records into the new file with their OLD timestamps."""
+    p = _session_project(tmp_path, old_dirt=0)
+    git("checkout", "-q", "--", "tracked.py", cwd=p)
+    run_hook("session-start-reground.sh", {"source": "fork", "session_id": "sid-lead",
+                                           "transcript_path": str(_tr(p))}, p)
+    _tool(p, "Bash", ts="2020-01-01T00:00:00.000Z", command="git commit -am parent")
+    _tool(p, "Write", ts="2020-01-01T00:00:01.000Z", file_path=str(p / "parent.py"), content="x")
+    assert _check(p, "sid-lead") == "quiet"
+    now = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    _tool(p, "Bash", ts=now, command="git commit -am mine")
+    assert _check(p, "sid-lead") == "stale"
+
+
+def test_a_transcript_that_never_appears_falls_back_to_head_moves(tmp_path):
+    """`claude -p --no-session-persistence`: the path is given, the file never exists."""
+    p = _session_project(tmp_path, old_dirt=0)
+    git("checkout", "-q", "--", "tracked.py", cwd=p)
+    run_hook("session-start-reground.sh", {"source": "startup", "session_id": "sid-lead",
+                                           "transcript_path": str(_tr(p))}, p)
+    (p / "w.py").write_text("x\n")
+    _commit(p, "w.py", msg="w")
+    assert not _tr(p).exists()
+    assert _check(p, "sid-lead") == "stale"
+
+
+def test_a_line_longer_than_the_read_cap_never_pins_the_offset(tmp_path):
+    p = _tr_project(tmp_path)
+    _start(p, "sid-lead")
+    with open(_tr(p), "a") as fh:
+        fh.write("x" * 5000 + "\n")
+    _tool(p, "Bash", command="git commit -am w")
+    env = dict(os.environ, KEEL_SESSION_TREE_READ_CAP="1000")
+    verdicts = [subprocess.run(["python3", str(HOOKS / "session_tree.py"), "check", str(p), "sid-lead",
+                                "HANDOVER.md", "", str(_tr(p))], capture_output=True, text=True,
+                               env=env).stdout.strip() for _ in range(8)]
+    assert "stale" in verdicts, verdicts
+
+
+def test_a_transcript_replaced_by_a_longer_file_is_read_from_its_start(tmp_path):
+    p = _tr_project(tmp_path)
+    _start(p, "sid-lead")
+    _tool(p, "Bash", command="ls")
+    assert _check(p, "sid-lead") == "quiet"
+    new = _tr(p).with_name("new.jsonl")
+    rec = {"type": "assistant", "cwd": str(p), "message": {"content": [
+        {"type": "tool_use", "name": "Bash", "input": {"command": "git commit -am w"}}]}}
+    new.write_text(json.dumps(rec) + "\n" + " " * 20000 + "\n")
+    os.replace(new, _tr(p))
+    assert _check(p, "sid-lead") == "stale"
+
+
+@pytest.mark.parametrize("cmd", ["git -p commit -m x", "git -C . \\\ncommit -m x"])
+def test_short_flags_and_line_continuations_still_count(tmp_path, cmd):
+    p = _tr_project(tmp_path)
+    _start(p, "sid-lead")
+    _tool(p, "Bash", command=cmd)
+    assert _check(p, "sid-lead") == "stale", cmd
+
+
+def test_the_history_regex_stays_fast_on_hostile_input():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("st", HOOKS / "session_tree.py")
+    st = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(st)
+    for cmd in ["git " + "--git-dir " * 60 + "x", 'git -c "' * 12000, " git" * 20000]:
+        t = time.time()
+        list(st._history_calls(cmd))
+        assert time.time() - t < 2.0, cmd[:30]

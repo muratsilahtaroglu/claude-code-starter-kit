@@ -36,7 +36,8 @@ Paths are PROJECT-relative (a project in a repo subdirectory works). Store: `<gi
 session-tree/` — never dirties the tree, one per worktree. nobase when: no baseline or an older-schema
 one · more than MAX_ENTRIES status entries (a huge untracked tree cost 1.1 s per turn).
 Known limits: a commit made through a script, `make` or a git alias is invisible to the call
-regex (Edit/Write paths and uncommitted writes are still seen); a `git commit` that failed still counts (annoying, never unsafe); sessions sharing ONE worktree see each
+regex (Edit/Write paths and uncommitted writes are still seen); once the surface changed, later work
+in the same session reads quiet (as the old dirty-HANDOVER rule did); a `git commit` that failed still counts (annoying, never unsafe); sessions sharing ONE worktree see each
 other's uncommitted writes as work, and another session's HANDOVER edit as this one's update; a pull
 that changes HANDOVER reads as an update. Stdlib only; any failure prints `nobase`, never a traceback.
 """
@@ -47,6 +48,7 @@ import re
 import subprocess
 import sys
 import time
+from datetime import datetime
 
 # What the HOOKS themselves write never counts as "this session's work": telemetry, the regenerable
 # stats report, pre-compact snapshots, and the session->agent map the reground hook re-stamps on
@@ -61,11 +63,19 @@ WRITE_TOOLS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_pat
 # A Bash call that writes git HISTORY in a repo: global options (-C <dir>, -c k=v, --no-pager…) may sit
 # between `git` and the verb. pull/merge/checkout/reset/stash are NOT work — they move HEAD to
 # someone else's content.
-_VAL = r"""(?:[^\s"']|"[^"]*"|'[^']*')+"""   # a shell word: quotes may sit inside (k="A B")
-HISTORY = re.compile(r"""(?:^|[;&|(`\s"'/])git((?:\s+(?:-[Cc]\s+%s|--(?:git-dir|work-tree|namespace)\s+%s"""
-                     r"""|--[\w-]+(?:=%s)?))*)\s+(commit|revert|cherry-pick|am|rebase)\b""" % (_VAL, _VAL, _VAL))
+# A shell word as an option VALUE: never starts with "-" (else `--git-dir --git-dir …` is ambiguous
+# between flag and value and backtracks exponentially — review finding), quotes may sit inside (k="A B").
+_VAL = r"""(?:[^\s"'-]|"[^"]*"|'[^']*')(?:[^\s"']|"[^"]*"|'[^']*')*"""
+_OPTS = (r"""((?:\s+(?:-[Cc]\s+%s|--(?:git-dir|work-tree|namespace)(?:\s+|=)%s"""
+         r"""|--(?!git-dir\b|work-tree\b|namespace\b)[\w-]+(?:=%s)?|-[A-Za-z]))*)""" % (_VAL, _VAL, _VAL))
+# Matched AT each "git" occurrence over a bounded window (WINDOW chars), so a hostile line costs
+# O(occurrences x window), never a full-line backtrack per occurrence.
+HISTORY = re.compile(r"git" + _OPTS + r"\s+(commit|revert|cherry-pick|am|rebase)\b")
+GIT_AT = re.compile(r"git")
+PRE = set(";&|(`\t\n \"'/")
+WINDOW = 400  # chars from "git" to the verb: real option runs are far shorter
 DASH_C = re.compile(r"""-C\s+(?:"([^"]*)"|'([^']*)'|(\S+))""")
-READ_CAP = 64 << 20                    # bytes per file per check; the rest waits for the next check
+READ_CAP = int(os.environ.get("KEEL_SESSION_TREE_READ_CAP", 64 << 20))  # bytes per file per check; the rest waits for the next check
 
 
 def _git(root, *args):
@@ -183,6 +193,13 @@ def _inside(path, root):
     return None if rel == ".." or rel.startswith(".." + os.sep) else rel.replace(os.sep, "/")
 
 
+def _ino(fp):
+    try:
+        return os.stat(fp).st_ino
+    except OSError:
+        return None
+
+
 def _size(fp):
     try:
         return os.path.getsize(fp)
@@ -190,12 +207,24 @@ def _size(fp):
         return None
 
 
+def _history_calls(cmd):
+    cmd = cmd.replace("\\\n", " ")         # a backslash-newline continuation is whitespace
+    for g in GIT_AT.finditer(cmd):
+        i = g.start()
+        if i and cmd[i - 1] not in PRE:
+            continue
+        m = HISTORY.match(cmd, i, min(len(cmd), i + WINDOW))
+        if m:
+            yield cmd, m
+
+
 def _elsewhere(cmd, m, cwd, root):
     """True only when the call PROVABLY targets another repo: an absolute `-C` outside the project
     and no `cd` in the command. Anything else counts — a false positive only nudges (review: the
     recorded cwd moves, and `cd <proj> && git commit` from elsewhere is this project's work)."""
-    t = DASH_C.search(m.group(1) or "")
-    if not t or re.search(r"(?:^|[;&|(\s])cd\s", cmd):
+    opts = m.group(1) or ""
+    t = DASH_C.search(opts)
+    if not t or "--git-dir" in opts or "--work-tree" in opts or re.search(r"(?:^|[;&|(\s])cd\s", cmd):
         return False
     where = next(g for g in t.groups() if g is not None)
     if not os.path.isabs(where):
@@ -203,19 +232,40 @@ def _elsewhere(cmd, m, cwd, root):
     return _inside(where, root) is None and _inside(root, where) is None
 
 
-def _scan(root, transcript, offset):
-    """New tool calls after `offset`: (written project paths, wrote history?, new offset)."""
+SKEW = 5.0  # seconds of clock slack when comparing a record's timestamp with the baseline
+
+
+def _stamp(rec):
+    ts = rec.get("timestamp")
+    if not isinstance(ts, str):
+        return None
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _scan(root, transcript, offset, since=0.0):
+    """New tool calls after `offset`: (written project paths, wrote history?, new offset).
+    Records stamped before `since` are skipped: a FORKED session's file starts with its parent's
+    history copied in, restamped with the new session id but keeping the original timestamps
+    (verified on a live CLI) — the parent's commits are not the fork's work."""
     paths, history = set(), False
     with open(transcript, "rb") as fh:
         fh.seek(offset)
         data = fh.read(READ_CAP)
     end = data.rfind(b"\n") + 1               # only complete lines; a half-written one waits
+    if end == 0 and len(data) == READ_CAP:
+        end = len(data)                        # one line longer than the cap: skip it, never pin
     for raw in data[:end].splitlines():
         if b'"tool_use"' not in raw:
             continue
         try:
             rec = json.loads(raw)
         except ValueError:
+            continue
+        ts = _stamp(rec)
+        if ts is not None and ts < since - SKEW:
             continue
         cwd = rec.get("cwd") or root
         content = (rec.get("message") or {}).get("content")
@@ -229,8 +279,7 @@ def _scan(root, transcript, offset):
                 if rel is not None:
                     paths.add(rel)
             elif name == "Bash" and isinstance(inp.get("command"), str):
-                cmd = inp["command"]
-                if any(not _elsewhere(cmd, m, cwd, root) for m in HISTORY.finditer(cmd)):
+                if any(not _elsewhere(c, m, cwd, root) for c, m in _history_calls(inp["command"])):
                     history = True
     return paths, history, offset + end
 
@@ -240,8 +289,10 @@ def _files(transcript):
     that edits and commits leaves only an `Agent` call in the main file (review finding)."""
     out = [transcript]
     sub = os.path.join(os.path.splitext(transcript)[0], "subagents")
-    if os.path.isdir(sub):
-        out += sorted(os.path.join(sub, f) for f in os.listdir(sub) if f.endswith(".jsonl"))
+    # RECURSIVE: on-disk census — <sid>/subagents/agent-*.jsonl AND
+    # <sid>/subagents/workflows/wf_*/agent-*.jsonl (a workflow agent's commit was missed).
+    for d, _, fs in sorted(os.walk(sub)):
+        out += sorted(os.path.join(d, f) for f in fs if f.endswith(".jsonl"))
     return out
 
 
@@ -254,12 +305,13 @@ def baseline(root, sid, transcript=""):
         # A fresh session's transcript does not EXIST yet at SessionStart (it is created lazily —
         # verified on a live CLI): a missing file starts at 0, since everything it will ever hold
         # is this session's. An existing one (resume) starts at its current end.
-        offsets = {f: (_size(f) or 0) for f in _files(transcript)} if transcript else None
-        rec = {"schema": 4, "head": _head(root), "at": time.time(), "entries": _entries(root),
+        offsets = ({f: [_size(f) or 0, _ino(f)] for f in _files(transcript)}
+                   if transcript else None)
+        rec = {"schema": 5, "head": _head(root), "at": time.time(), "entries": _entries(root),
                "surfaces": _surfaces(root), "transcript": transcript or "",
                "offsets": offsets, "paths": [], "history": False}
     except _TooMany:
-        rec = {"schema": 4, "too_many": True, "at": time.time()}
+        rec = {"schema": 5, "too_many": True, "at": time.time()}
     _save(p, rec)
     cut = time.time() - KEEP_DAYS * 86400
     for f in os.listdir(os.path.dirname(p)):
@@ -285,7 +337,7 @@ def _work(root, sid, transcript):
         return None
     with open(p) as fh:
         base = json.load(fh)
-    if base.get("schema") != 4 or base.get("too_many"):
+    if base.get("schema") != 5 or base.get("too_many"):
         return None
     try:
         now = _entries(root)
@@ -299,18 +351,21 @@ def _work(root, sid, transcript):
         if tr != base.get("transcript"):
             offsets = {}                    # a different file for the same session: read it whole
         new, history, moved = set(), False, False
+        if _size(tr) is None and _head(root) != base.get("head", ""):
+            out.add("<history>")          # the transcript never appeared (no persistence, remote)
         for f in _files(tr):
-            size, off = _size(f), offsets.get(f, 0)
+            size, ino = _size(f), _ino(f)
+            off, was_ino = (offsets.get(f) or [0, ino])
             if size is None:
                 continue
-            if size < off:
+            if size < off or ino != was_ino:
                 off = 0                     # truncated or replaced: rescan, never skip
             if size > off:
-                got, hist, end = _scan(root, f, off)
+                got, hist, end = _scan(root, f, off, base.get("at", 0.0))
                 new |= got
                 history = history or hist
-                if end != off:
-                    offsets[f], moved = end, True
+                if end != off or ino != was_ino:
+                    offsets[f], moved = [end, ino], True
         if moved or new or history:
             base["paths"] = sorted(set(base.get("paths", [])) | new)
             base["history"] = base.get("history", False) or history
