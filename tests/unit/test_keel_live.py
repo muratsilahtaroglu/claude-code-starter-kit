@@ -341,3 +341,110 @@ def test_page_and_live_api_work_without_a_board_snapshot(srv):
 def test_reserved_port_is_refused(tmp_path, capsys):
     assert server.serve(str(tmp_path), 8035, str(tmp_path / "s.json"), "en", reserved=[8035]) == 1
     assert "reserved_ports" in capsys.readouterr().out
+
+
+# --- review findings of the first version (each pinned) -------------------------------------------
+
+def test_ids_are_unique_across_years_so_a_mark_never_lands_in_another_round(proj):
+    live.new_round(str(proj), _draft(title="last year"), "a", today="2025-12-15")
+    p = live.new_round(str(proj), _draft(title="this year"), "a", today="2026-12-15")
+    assert "CT-1215-2" in p                                    # not a second CT-1215-1
+    with pytest.raises(ValueError, match="real YYYY-MM-DD"):
+        live.new_round(str(proj), _draft(date="2026-13-99"), "a")
+    # a hand-made duplicate is refused as ambiguous, never resolved by guessing
+    src = proj / "reports" / "live" / "2026-12-15_CT-1215-2"
+    dup = proj / "reports" / "live" / "2027-12-15_CT-1215-2"
+    dup.mkdir()
+    (dup / "round.json").write_text((src / "round.json").read_text())
+    with pytest.raises(LookupError, match="ambiguous"):
+        live.append_verdict(str(proj), live.Verdict(round="CT-1215-2", test="CT-1215-2-T1",
+                                                    verdict="pass"))
+
+
+def test_an_unserialisable_draft_leaves_nothing_and_no_lock_file(proj):
+    with pytest.raises(Exception):
+        live.new_round(str(proj), _draft(title="s\ud800"), "a", today="2026-12-15")
+    lr = proj / "reports" / "live"
+    assert not lr.exists() or not list(lr.iterdir())
+    live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    assert [x.name for x in lr.iterdir()] == ["2026-12-15_CT-1215-1"]
+    assert [x.name for x in (lr / "2026-12-15_CT-1215-1").iterdir()] == ["round.json"]
+
+
+def test_page_and_server_agree_on_stale(proj, tmp_path):
+    live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    # (a) freshness-stale: the server refuses what the page greys out
+    script = tmp_path / "fresh.py"
+    script.write_text("import json,sys\nprint(json.load(open(sys.argv[1]))['tests'][0]['id'])\n")
+    _cfg(proj, live_freshness=[sys.executable, str(script)])
+    assert live.snapshot(str(proj))["rounds"][0]["stale"] == ["CT-1215-1-T1"]
+    with pytest.raises(live.StaleTest):
+        live.append_verdict(str(proj), live.Verdict(round="CT-1215-1", test="CT-1215-1-T1",
+                                                    verdict="pass"))
+    # (b) an UNREADABLE folder claiming to be a child is a child for neither side
+    _cfg(proj)
+    bad = proj / "reports" / "live" / "2026-12-16_CT-1216-1"
+    bad.mkdir()
+    (bad / "round.json").write_text('{"parent": "CT-1215-1"}')
+    assert live.snapshot(str(proj))["rounds"][0]["stale"] == []
+    live.append_verdict(str(proj), live.Verdict(round="CT-1215-1", test="CT-1215-1-T1",
+                                                verdict="pass"))
+
+
+@pytest.mark.parametrize("kw", [
+    {"pass_when": "it works fine", "fail_when": "It  works FINE"},     # same text, no literal
+    {"fail_when": "."},                                                 # names nothing
+    {"fail_when": "shows «03-01→07-01​ ratio»"},                   # zero-width hides the ✅
+    {"fail_when": "shows «03-01→07-­01 ratio»"},                   # soft hyphen hides it
+    {"pass_when": 'shows "all good"', "fail_when": 'shows "all good" then an error'},
+    {"steps": [{"do": "type", "type_text": "a\tb"}]},
+    {"steps": [{"do": "type", "type_text": "a b"}]},
+    {"steps": [{"do": "type", "type_text": "a‮b"}]},              # bidi override
+    {"steps": [{"do": "type", "type_text": "a\x00b"}]},
+    {"steps": [{"do": "  ", "type_text": "x"}]},
+    {"title": " "}, {"why": ""},
+    {"chat_name": "a\n`b`"},
+    {"rehearsal": {"inputs": ["How many times did X grow?​", "other"], "outcome": "produced"}},
+    {"rehearsal": {"inputs": ["a", "a​"], "outcome": "produced"}},
+])
+def test_meaningless_or_invisible_variants_are_refused(kw):
+    with pytest.raises(Exception):
+        live.LiveRound.model_validate(_draft(tests=[_test(**kw)]))
+
+
+def test_a_pass_literal_is_matched_as_a_token_not_a_substring():
+    live.LiveRound.model_validate(_draft(tests=[_test(pass_when="the page says «OK»",
+                                                      fail_when="the page is broken")]))
+    live.LiveRound.model_validate(_draft(tests=[_test(pass_when="«Done» appears",
+                                                      fail_when="the session is abandoned")]))
+
+
+def test_verdict_line_separators_stay_one_record(proj):
+    live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    live.append_verdict(str(proj), live.Verdict(round="CT-1215-1", test="CT-1215-1-T1",
+                                                verdict="fail", observed="a b c"))
+    raw = (proj / "reports" / "live" / "2026-12-15_CT-1215-1" / "verdicts.jsonl").read_text()
+    assert len(raw.splitlines()) == 1
+    assert live.read_verdicts(str(proj / "reports" / "live" / "2026-12-15_CT-1215-1" /
+                                  "verdicts.jsonl"))[0]["observed"] == "a b c"
+
+
+def test_server_forbids_framing_and_parameter_tricks(srv):
+    port, _ = srv
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    c.request("GET", "/", headers={"Host": "127.0.0.1:%d" % port})
+    r = c.getresponse()
+    r.read()
+    assert r.getheader("X-Frame-Options") == "DENY"
+    assert "frame-ancestors 'none'" in r.getheader("Content-Security-Policy")
+    assert _post(port, V, ctype="text/plain; x=application/json")[0] == 415
+    assert _post(port, V, ctype="application/json; charset=utf-8")[0] == 200
+
+
+def test_server_bounds_a_lying_content_length():
+    assert 0 < getattr(server.make_handler("/x", None, 1, "en", "t"), "timeout", 0) <= 60
+
+
+@pytest.mark.parametrize("reserved", [[8035], ["8035"], 8035, "8035"])
+def test_reserved_ports_in_any_spelling(tmp_path, reserved):
+    assert server.serve(str(tmp_path), 8035, str(tmp_path / "s.json"), "en", reserved=reserved) == 1

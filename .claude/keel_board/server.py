@@ -96,6 +96,7 @@ def make_handler(root: str, cache: SnapshotCache, port: int, lang: str, token: s
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "keel-board"
+        timeout = 15   # a Content-Length larger than the body must not pin a thread forever
 
         def log_message(self, *args):   # quiet: one line per request is noise in a terminal
             pass
@@ -107,9 +108,11 @@ def make_handler(root: str, cache: SnapshotCache, port: int, lang: str, token: s
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Frame-Options", "DENY")   # the page holds the token: no framing
             self.send_header("Content-Security-Policy",
                              "default-src 'none'; script-src 'unsafe-inline'; "
-                             "style-src 'unsafe-inline'; connect-src 'self'; img-src data:")
+                             "style-src 'unsafe-inline'; connect-src 'self'; img-src data:; "
+                             "frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
             self.end_headers()
             self.wfile.write(body)
 
@@ -160,7 +163,7 @@ def make_handler(root: str, cache: SnapshotCache, port: int, lang: str, token: s
                 return self._json(403, {"error": "forbidden host/origin"})
             if not secrets.compare_digest(self.headers.get("X-Keel-Token", ""), token):
                 return self._json(403, {"error": "bad token — reload the page"})
-            if "application/json" not in self.headers.get("Content-Type", ""):
+            if self.headers.get_content_type() != "application/json":
                 return self._json(415, {"error": "json only"})
             try:
                 n = int(self.headers.get("Content-Length", "0"))
@@ -191,8 +194,22 @@ def make_handler(root: str, cache: SnapshotCache, port: int, lang: str, token: s
     return Handler
 
 
+def _ports(reserved) -> set:
+    """`reserved_ports` as written by a person: a list, one number, numeric strings."""
+    if reserved is None or reserved == "":
+        return set()
+    items = reserved if isinstance(reserved, (list, tuple, set)) else [reserved]
+    out = set()
+    for x in items:
+        try:
+            out.add(int(str(x).strip()))
+        except ValueError:
+            print("[keel] reserved_ports: %r is not a port number — ignored" % (x,))
+    return out
+
+
 def serve(root: str, port: int, snapshot: str, lang: str, reserved=()):
-    if port in set(reserved or ()):
+    if port in _ports(reserved):
         print("[keel] port %d is in reserved_ports (.claude/keel-board.json) — pick another: --port N"
               % port)
         return 1

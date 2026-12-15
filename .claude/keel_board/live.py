@@ -48,24 +48,46 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 LIVE_DIR = os.path.join("reports", "live")
 ROUND_ID = re.compile(r"^CT-(\d{4})-(\d+)$")
 DIR_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})_(CT-\d{4}-\d+)$")
-QUOTED = re.compile(r"«([^»]+)»")
+QUOTED = re.compile(r'«([^»]+)»|“([^”]+)”|"([^"]+)"')
 BAD_TYPE_CHARS = set("«»│`\n\r")
 VERDICTS = ("pass", "fail", "void", "skip")
 MAX_TEXT = 4000
 
 
 def norm(s: str) -> str:
-    """Case- and whitespace-folded text: the ✅-vs-defect check must not miss trivial variants."""
+    """Case-, width- and whitespace-folded text with invisible format characters (zero-width
+    space, soft hyphen, bidi marks) removed: the ✅-vs-defect check must not miss trivial variants."""
     s = unicodedata.normalize("NFKC", s or "").casefold()
+    s = "".join(c for c in s if unicodedata.category(c) != "Cf")
     return re.sub(r"\s+", " ", s).strip()
 
 
+def _contains(hay: str, needle: str) -> bool:
+    """`needle` as a whole token run inside `hay` — «OK» is not inside "broken"."""
+    return bool(re.search(r"(?<!\w)" + re.escape(needle) + r"(?!\w)", hay))
+
+
+def _clean_line(v: Optional[str], what: str) -> Optional[str]:
+    """One copyable line: no decoration the page would copy, no control/format/line-separator
+    character (tab, NUL, U+2028, bidi override, zero-width) that the owner cannot see."""
+    if v is None:
+        return v
+    bad = sorted({c for c in v if c in BAD_TYPE_CHARS or unicodedata.category(c)[0] == "C"
+                  or unicodedata.category(c) in ("Zl", "Zp")})
+    if bad:
+        raise ValueError("%s must be one clean line — remove %s" % (what, " ".join(map(ascii, bad))))
+    v = v.strip()
+    if not v:
+        raise ValueError("%s is empty" % what)
+    return v
+
+
 class _M(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
 class Step(_M):
-    do: str = Field(..., description="what the owner does, in plain words")
+    do: str = Field(..., min_length=1, description="what the owner does, in plain words")
     type_text: Optional[str] = Field(None, description="the exact text the owner types: one line, "
                                      "no «» │ or backticks — the page copies it verbatim")
     look: str = Field("", description="where to look on screen")
@@ -73,15 +95,7 @@ class Step(_M):
     @field_validator("type_text")
     @classmethod
     def _one_clean_line(cls, v):
-        if v is None:
-            return v
-        bad = sorted(set(v) & BAD_TYPE_CHARS)
-        if bad:
-            raise ValueError("type_text must be one clean line — remove %s" % " ".join(map(repr, bad)))
-        v = v.strip()
-        if not v:
-            raise ValueError("type_text is empty")
-        return v
+        return _clean_line(v, "type_text")
 
 
 class Rehearsal(_M):
@@ -100,9 +114,9 @@ class Rehearsal(_M):
 
 class LiveTest(_M):
     id: str = Field(..., description="'T1' in a draft; '<round id>-T1' once written")
-    title: str
+    title: str = Field(..., min_length=1)
     chat_name: Optional[str] = None
-    why: str = Field(..., description="the item and what was wrong — why this is being tested")
+    why: str = Field(..., min_length=1, description="the item and what was wrong — why this is being tested")
     item_refs: List[str] = Field(default_factory=list)
     steps: List[Step] = Field(..., min_length=1)
     pass_when: str = Field(..., description="✅ what the owner SEES when it works (quote literals «…»)")
@@ -110,15 +124,23 @@ class LiveTest(_M):
     void_when: Optional[str] = Field(None, description="⚪ when the result does not count, and why")
     rehearsal: Rehearsal
 
+    @field_validator("chat_name")
+    @classmethod
+    def _chat_line(cls, v):
+        return _clean_line(v, "chat_name") if v else None
+
     @model_validator(mode="after")
     def _checks(self):
-        if not norm(self.fail_when):
-            raise ValueError("%s: fail_when is empty — an owner step must be able to FAIL" % self.id)
-        if not norm(self.pass_when):
-            raise ValueError("%s: pass_when is empty" % self.id)
+        if len(re.findall(r"\w", norm(self.fail_when))) < 2:
+            raise ValueError("%s: fail_when names nothing to see — an owner step must be able to "
+                             "FAIL" % self.id)
+        if len(re.findall(r"\w", norm(self.pass_when))) < 2:
+            raise ValueError("%s: pass_when names nothing to see" % self.id)
+        if norm(self.pass_when) == norm(self.fail_when):
+            raise ValueError("%s: pass_when and fail_when say the same thing" % self.id)
         others = norm(self.fail_when) + " | " + norm(self.void_when or "")
-        for lit in QUOTED.findall(self.pass_when):
-            if norm(lit) and norm(lit) in others:
+        for lit in ("".join(g) for g in QUOTED.findall(self.pass_when)):
+            if norm(lit) and _contains(others, norm(lit)):
                 raise ValueError("%s: the ✅ string «%s» also appears on the fail/void path — the "
                                  "owner cannot tell them apart" % (self.id, lit))
         typed = {norm(s.type_text) for s in self.steps if s.type_text}
@@ -133,8 +155,8 @@ class LiveRound(_M):
     schema_version: Literal[1] = 1
     id: str = Field("", description="CT-MMDD-n — allocated by `new`; leave empty in a draft")
     date: str = Field("", description="YYYY-MM-DD — `new` fills today when empty")
-    title: str
-    what: str = Field(..., description="what this round tests — one paragraph")
+    title: str = Field(..., min_length=1)
+    what: str = Field(..., min_length=1, description="what this round tests — one paragraph")
     author: str = ""
     serving_commit: str = Field("", description="the commit the server under test runs")
     est_minutes: int = Field(..., ge=1, le=600)
@@ -234,10 +256,10 @@ def round_dirs(root: str) -> List[str]:
 
 
 def find_dir(root: str, round_id: str) -> Optional[str]:
-    for d in round_dirs(root):
-        if DIR_NAME.match(d).group(2) == round_id:
-            return os.path.join(live_root(root), d)
-    return None
+    hits = [d for d in round_dirs(root) if DIR_NAME.match(d).group(2) == round_id]
+    if len(hits) > 1:   # ids are unique by allocation; two hits = a hand-made copy — never guess
+        raise LookupError("round id %s is ambiguous: %s" % (round_id, ", ".join(hits)))
+    return os.path.join(live_root(root), hits[0]) if hits else None
 
 
 def read_verdicts(path: str) -> List[dict]:
@@ -255,24 +277,37 @@ def read_verdicts(path: str) -> List[dict]:
 
 
 def _allocate(root: str, date: str) -> (str, str):
-    """Atomic: the directory IS the lock — two authors on the same day never get the same id."""
+    """`CT-MMDD-n` carries no year, so n counts over EVERY round with that MMDD (any year): an id
+    names one round forever — a verdict can never land in last year's round. Scan + mkdir run
+    under one lock file, so two authors (or a back-dated draft) never share an id."""
     mmdd = date[5:7] + date[8:10]
     lr = live_root(root)
     os.makedirs(lr, exist_ok=True)
-    taken = []
-    for name in os.listdir(lr):
-        m = DIR_NAME.match(name)
-        if m and m.group(1) == date:
-            taken.append(int(ROUND_ID.match(m.group(2)).group(2)))
-    n = max(taken, default=0) + 1
-    for _ in range(100):
-        rid = "CT-%s-%d" % (mmdd, n)
-        d = os.path.join(lr, "%s_%s" % (date, rid))
+    lock = os.open(lr, os.O_RDONLY)          # lock the folder itself: no lock file to commit
+    try:
         try:
-            os.mkdir(d)
-            return rid, d
-        except FileExistsError:
-            n += 1
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        except (ImportError, OSError):
+            pass
+        taken = []
+        for name in os.listdir(lr):
+            m = DIR_NAME.match(name)
+            if m:
+                rm = ROUND_ID.match(m.group(2))
+                if rm.group(1) == mmdd:
+                    taken.append(int(rm.group(2)))
+        n = max(taken, default=0) + 1
+        for _ in range(100):
+            rid = "CT-%s-%d" % (mmdd, n)
+            d = os.path.join(lr, "%s_%s" % (date, rid))
+            try:
+                os.mkdir(d)
+                return rid, d
+            except FileExistsError:
+                n += 1
+    finally:
+        os.close(lock)                       # closing the fd releases the flock
     raise RuntimeError("could not allocate a round id")
 
 
@@ -310,43 +345,85 @@ def new_round(root: str, draft: dict, author: str, today: Optional[str] = None) 
         raise ValueError("leave `id` empty — `new` allocates it")
     draft = dict(draft, author=author, date=draft.get("date") or today
                  or _dt.date.today().isoformat())
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", draft["date"]):
-        raise ValueError("date must be YYYY-MM-DD")
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", draft["date"]):
+            raise ValueError
+        _dt.date.fromisoformat(draft["date"])
+    except (ValueError, TypeError):
+        raise ValueError("date must be a real YYYY-MM-DD date, got %r" % draft["date"]) from None
     draft["serving_commit"] = draft.get("serving_commit") or serving_state(root, cfg)[0]
-    LiveRound.model_validate(draft)                           # validate BEFORE anything exists
+    LiveRound.model_validate(draft).model_dump_json()         # validate AND serialise BEFORE
+                                                              # anything exists (a lone surrogate
+                                                              # passes the model, not the dump)
     if draft.get("parent") and not find_dir(root, draft["parent"]):
         raise ValueError("parent %s does not exist" % draft["parent"])
     refusal = _prewrite(root, cfg, json.dumps(draft, ensure_ascii=False))
     if refusal:
         raise PermissionError(refusal)
     rid, d = _allocate(root, draft["date"])
+    final, tmp = os.path.join(d, "round.json"), os.path.join(d, ".round.json.tmp")
     try:
         draft["id"] = rid
         draft["tests"] = [dict(t, id="%s-%s" % (rid, t["id"]) if not str(t["id"]).startswith(rid)
                                else t["id"]) for t in draft["tests"]]
-        rnd = LiveRound.model_validate(draft)
-        with open(os.path.join(d, "round.json"), "x", encoding="utf-8") as fh:
-            fh.write(rnd.model_dump_json(indent=1))
-            fh.write("\n")
+        body = LiveRound.model_validate(draft).model_dump_json(indent=1) + "\n"
+        with open(tmp, "x", encoding="utf-8") as fh:
+            fh.write(body)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.link(tmp, final)          # appears whole or not at all, and never over an existing file
+        os.remove(tmp)
     except BaseException:
+        for f in (tmp, final):
+            try:
+                os.remove(f)
+            except OSError:
+                pass
         try:
             os.rmdir(d)
         except OSError:
             pass
         raise
-    return os.path.join(d, "round.json")
+    return final
 
 
 class StaleTest(Exception):
-    """A verdict for a test that a child round has re-run (HTTP 409)."""
+    """A verdict for a test that is STALE (HTTP 409) — the page greys out the very same set."""
 
 
-def _parent_of(root: str, dirname: str) -> Optional[str]:
-    try:
-        with open(os.path.join(live_root(root), dirname, "round.json"), encoding="utf-8") as fh:
-            return json.load(fh).get("parent")
-    except (OSError, ValueError, AttributeError):
-        return None
+def _load_rounds(root: str):
+    """[(dirname, LiveRound)] for every READABLE round + [errors] — one reader for page and server,
+    so an unreadable folder is a child for neither."""
+    good, errors = [], []
+    for name in round_dirs(root):
+        try:
+            with open(os.path.join(live_root(root), name, "round.json"), encoding="utf-8") as fh:
+                good.append((name, LiveRound.model_validate_json(fh.read())))
+        except (ValidationError, ValueError, OSError) as exc:
+            errors.append({"dir": name, "error": str(exc)[:400]})
+    return good, errors
+
+
+def _latest(verdicts: List[dict]) -> Dict[str, dict]:
+    out: Dict[str, dict] = {}
+    for v in verdicts:
+        out[v["test"]] = v
+    return out
+
+
+def stale_ids(root: str, cfg: dict, round_json: str, rnd: "LiveRound", latest: Dict[str, dict],
+              children: List[str]) -> List[str]:
+    """THE stale rule, used by the page snapshot AND the write path. An unmarked test is stale when
+    a child round re-runs this round, or the project's freshness command lists it. A marked test is
+    never stale (its mark may still be corrected)."""
+    unmarked = [t.id for t in rnd.tests if latest.get(t.id, {}).get("verdict") not in VERDICTS]
+    if not unmarked:
+        return []
+    if children:
+        return unmarked
+    # the freshness command is a subprocess: run it only where an unmarked test could go stale
+    fresh = set(_freshness(root, cfg, round_json))
+    return [t for t in unmarked if t in fresh]
 
 
 def append_verdict(root: str, v: Verdict) -> dict:
@@ -358,18 +435,22 @@ def append_verdict(root: str, v: Verdict) -> dict:
     ids = {t.id for t in rnd.tests} | {"pre:%d" % i for i in range(len(rnd.preconditions))}
     if v.test not in ids:
         raise LookupError("no test %s in %s" % (v.test, v.round))
-    if not v.test.startswith("pre:") and any(
-            _parent_of(root, o) == v.round for o in round_dirs(root)):
-        prior = [x for x in read_verdicts(os.path.join(d, "verdicts.jsonl"))
-                 if x["test"] == v.test and x["verdict"] in VERDICTS]
-        if not prior:   # the page greys it out; the server refuses it too (a stale tab, a script)
-            raise StaleTest("%s was re-run in a newer round — mark it there" % v.test)
     cfg = load_cfg(root)
+    if not v.test.startswith("pre:"):
+        good, _ = _load_rounds(root)
+        children = [r.id for _, r in good if r.parent == v.round]
+        latest = _latest(read_verdicts(os.path.join(d, "verdicts.jsonl")))
+        if v.test in stale_ids(root, cfg, os.path.join(d, "round.json"), rnd, latest, children):
+            # the page greys it out; the server refuses it too (an old tab, a script)
+            raise StaleTest("%s is stale — re-run in a newer round or re-delivered; mark the "
+                            "current round" % v.test)
     head, dirty = serving_state(root, cfg)
     rec = v.model_copy(update={"at": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
                                "by": owner_tag(root), "serving_commit": head,
                                "serving_dirty": dirty}).model_dump()
-    line = json.dumps(rec, ensure_ascii=False) + "\n"
+    # U+2028/2029 are line breaks to str.splitlines(): escape them so one record stays one line
+    line = (json.dumps(rec, ensure_ascii=False).replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029") + "\n")
     with open(os.path.join(d, "verdicts.jsonl"), "a", encoding="utf-8") as fh:
         try:
             import fcntl
@@ -397,40 +478,24 @@ def snapshot(root: str) -> dict:
     """Everything the page shows: rounds, their verdicts, derived state, and errors."""
     cfg = load_cfg(root)
     head, dirty = serving_state(root, cfg)
-    rounds, errors = [], []
-    for name in round_dirs(root):
-        d = os.path.join(live_root(root), name)
-        try:
-            rnd = LiveRound.model_validate_json(open(os.path.join(d, "round.json"),
-                                                     encoding="utf-8").read())
-        except (ValidationError, ValueError, OSError) as exc:
-            errors.append({"dir": name, "error": str(exc)[:400]})
-            continue
-        vs = read_verdicts(os.path.join(d, "verdicts.jsonl"))
-        rounds.append({"round": rnd.model_dump(), "dir": os.path.join(LIVE_DIR, name).replace(os.sep, "/"),
-                       "verdicts": vs})
+    good, errors = _load_rounds(root)
+    rounds = []
+    for name, rnd in good:
+        rounds.append({"round": rnd.model_dump(), "_model": rnd,
+                       "dir": os.path.join(LIVE_DIR, name).replace(os.sep, "/"),
+                       "verdicts": read_verdicts(os.path.join(live_root(root), name,
+                                                              "verdicts.jsonl"))})
     by_id = {r["round"]["id"]: r for r in rounds}
     for r in rounds:
         rnd = r["round"]
-        latest: Dict[str, dict] = {}
-        for v in r["verdicts"]:
-            latest[v["test"]] = v
+        latest = _latest(r["verdicts"])
         r["latest"] = latest
         children = [o["round"]["id"] for o in rounds if o["round"].get("parent") == rnd["id"]]
         r["superseded_by"] = children
-        unmarked = [t for t in rnd["tests"]
-                    if latest.get(t["id"], {}).get("verdict") not in VERDICTS]
-        # the freshness command is a subprocess: run it only where an unmarked test could go stale
-        fresh = set(_freshness(root, cfg, os.path.join(root, r["dir"], "round.json"))
-                    if unmarked else ())
-        stale = []
-        for t in rnd["tests"]:
-            if t["id"] in latest and latest[t["id"]]["verdict"] in VERDICTS:
-                continue
-            # STALE = re-run by a child round, or re-delivered per the project's freshness command.
-            # A newer round on the same item is NOT enough: two rounds may test different sides.
-            if children or t["id"] in fresh:
-                stale.append(t["id"])
+        # STALE = re-run by a child round, or re-delivered per the project's freshness command.
+        # A newer round on the same item is NOT enough: two rounds may test different sides.
+        stale = stale_ids(root, cfg, os.path.join(root, r["dir"], "round.json"), r.pop("_model"),
+                          latest, children)
         r["stale"] = stale
         counts = {k: 0 for k in VERDICTS + ("open", "stale")}
         for t in rnd["tests"]:
