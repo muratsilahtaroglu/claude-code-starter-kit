@@ -43,6 +43,12 @@ is added. Months later, "why did we even write this test?" must have an answer.
   default `make test` skips them while that tooling — plus Makefile, `.gitignore`, test config and
   the env — is byte-identical to their last green run, and says so; any change brings them back
   (`/keel-update` always does). `make test KIT=1` forces them: the phase gate runs it.
+- **Parallel runs are supported — put `-n` in PYTEST, not in SEL.** With pytest-xdist installed,
+  `make test PYTEST="<venv>/bin/python -m pytest -n auto"`: the read set merges every worker's
+  reads, so receipts stay reusable (`make test-check` with the SAME PYTEST). In SEL, `-n` would
+  make the selection explicit and switch the kit-test skip off. Field: the receipt tool's own tests
+  went 301 s → 23 s at `-n 32`; tests that share state (fixed paths, ports, a DB) need fixing or
+  serial marking first.
 - **No network in tests.** `make test` loads `keel_netguard`: a non-loopback connect or DNS lookup
   fails the test even if the code swallowed the error and fell back. A test that needs the network
   says so with `@pytest.mark.network`.
