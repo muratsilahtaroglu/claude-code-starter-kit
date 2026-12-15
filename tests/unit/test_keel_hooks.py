@@ -2047,3 +2047,19 @@ def test_the_history_regex_stays_fast_on_hostile_input():
         t = time.time()
         list(st._history_calls(cmd))
         assert time.time() - t < 2.0, cmd[:30]
+
+
+def test_an_untimestamped_request_blob_never_counts_as_a_call(tmp_path):
+    """Round 3: every call is also logged as an `api-request-blob` with no timestamp, and the CLI
+    re-emits old ones after a restart — they carried a parent's commit past the fork filter."""
+    p = _session_project(tmp_path, old_dirt=0)
+    git("checkout", "-q", "--", "tracked.py", cwd=p)
+    run_hook("session-start-reground.sh", {"source": "fork", "session_id": "sid-lead",
+                                           "transcript_path": str(_tr(p))}, p)
+    _tool(p, "Bash", ts="2020-01-01T00:00:00.000Z", command="git commit -am parent")
+    blob = {"type": "api-request-blob", "hash": "h", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "name": "Bash", "input": {"command": "git commit -am parent"}}]}}
+    with open(_tr(p), "a") as fh:
+        fh.write(json.dumps(blob) + "\n")
+        fh.write('["not", "a", "record", "tool_use"]\n')
+    assert _check(p, "sid-lead") == "quiet"

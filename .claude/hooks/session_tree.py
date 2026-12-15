@@ -37,7 +37,9 @@ session-tree/` — never dirties the tree, one per worktree. nobase when: no bas
 one · more than MAX_ENTRIES status entries (a huge untracked tree cost 1.1 s per turn).
 Known limits: a commit made through a script, `make` or a git alias is invisible to the call
 regex (Edit/Write paths and uncommitted writes are still seen); once the surface changed, later work
-in the same session reads quiet (as the old dirty-HANDOVER rule did); a `git commit` that failed still counts (annoying, never unsafe); sessions sharing ONE worktree see each
+in the same session reads quiet (as the old dirty-HANDOVER rule did); `git -C $(…) commit` with an
+unquoted substitution and options longer than the 400-char window are missed; a transcript rewritten
+IN PLACE (same inode) resumes at the old offset — transcripts are append-only as observed; a `git commit` that failed still counts (annoying, never unsafe); sessions sharing ONE worktree see each
 other's uncommitted writes as work, and another session's HANDOVER edit as this one's update; a pull
 that changes HANDOVER reads as an update. Stdlib only; any failure prints `nobase`, never a traceback.
 """
@@ -70,7 +72,7 @@ _OPTS = (r"""((?:\s+(?:-[Cc]\s+%s|--(?:git-dir|work-tree|namespace)(?:\s+|=)%s""
          r"""|--(?!git-dir\b|work-tree\b|namespace\b)[\w-]+(?:=%s)?|-[A-Za-z]))*)""" % (_VAL, _VAL, _VAL))
 # Matched AT each "git" occurrence over a bounded window (WINDOW chars), so a hostile line costs
 # O(occurrences x window), never a full-line backtrack per occurrence.
-HISTORY = re.compile(r"git" + _OPTS + r"\s+(commit|revert|cherry-pick|am|rebase)\b")
+HISTORY = re.compile(r"git" + _OPTS + r"\s+(commit|revert|cherry-pick|am|rebase)(?![\w-])")
 GIT_AT = re.compile(r"git")
 PRE = set(";&|(`\t\n \"'/")
 WINDOW = 400  # chars from "git" to the verb: real option runs are far shorter
@@ -208,7 +210,7 @@ def _size(fp):
 
 
 def _history_calls(cmd):
-    cmd = cmd.replace("\\\n", " ")         # a backslash-newline continuation is whitespace
+    cmd = cmd.replace("\\\r\n", " ").replace("\\\n", " ")   # line continuations are whitespace
     for g in GIT_AT.finditer(cmd):
         i = g.start()
         if i and cmd[i - 1] not in PRE:
@@ -264,15 +266,24 @@ def _scan(root, transcript, offset, since=0.0):
             rec = json.loads(raw)
         except ValueError:
             continue
+        # ONLY the assistant record is the call. The CLI also logs each call as an `api-request-blob`
+        # with NO timestamp and RE-EMITS old ones after a restart, so counting blobs would bring a
+        # parent's or an earlier process's commits back past the fork filter (review: 71,933 such
+        # lines on disk, every one a duplicate of an assistant record).
+        if not isinstance(rec, dict) or rec.get("type") != "assistant":
+            continue
         ts = _stamp(rec)
         if ts is not None and ts < since - SKEW:
             continue
         cwd = rec.get("cwd") or root
-        content = (rec.get("message") or {}).get("content")
+        msg = rec.get("message")
+        content = msg.get("content") if isinstance(msg, dict) else None
         for blk in content if isinstance(content, list) else ():
             if not isinstance(blk, dict) or blk.get("type") != "tool_use":
                 continue
-            inp = blk.get("input") or {}
+            inp = blk.get("input")
+            if not isinstance(inp, dict):
+                continue
             name = blk.get("name")
             if name in WRITE_TOOLS and isinstance(inp.get(WRITE_TOOLS[name]), str):
                 rel = _inside(os.path.join(cwd, inp[WRITE_TOOLS[name]]), root)
