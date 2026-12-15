@@ -2063,3 +2063,28 @@ def test_an_untimestamped_request_blob_never_counts_as_a_call(tmp_path):
         fh.write(json.dumps(blob) + "\n")
         fh.write('["not", "a", "record", "tool_use"]\n')
     assert _check(p, "sid-lead") == "quiet"
+
+
+@pytest.mark.parametrize("cmd,want", [
+    ("git commit-tree abc -m x", "quiet"),
+    ("git commit-graph write", "quiet"),
+    ("git commit; ls", "stale"),
+    ("(git commit)", "stale"),
+    ("git -C . \\\r\ncommit -m x", "stale"),
+])
+def test_the_verb_boundary_and_crlf_continuations(tmp_path, cmd, want):
+    p = _tr_project(tmp_path)
+    _start(p, "sid-lead")
+    _tool(p, "Bash", command=cmd)
+    assert _check(p, "sid-lead") == want, cmd
+
+
+def test_a_list_shaped_input_or_message_is_skipped_not_fatal(tmp_path):
+    p = _tr_project(tmp_path)
+    _start(p, "sid-lead")
+    with open(_tr(p), "a") as fh:
+        fh.write(json.dumps({"type": "assistant", "message": ["tool_use"]}) + "\n")
+        fh.write(json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": ["git commit"]}]}}) + "\n")
+    _tool(p, "Bash", command="git commit -am w")
+    assert _check(p, "sid-lead") == "stale", "a malformed record must not end the scan (nobase)"
