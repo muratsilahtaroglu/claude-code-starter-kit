@@ -399,6 +399,13 @@ def _bash(sec, tool_id, command):
     ("git status; git log -1", False),
     ("git pushd-like-tool", False),   # a prefix match must end at a word boundary
     ("echo 'git push is gated'", False),
+    ("git commit -m 'a; git push'", False),        # review: quoted text is never a command
+    ("echo \"x; git push\"", False),
+    ("git push-foo", False),
+    ("sudo git push", True),                      # wrappers are seen through
+    ("time nohup git push origin main", True),
+    ("cd repo && (git push)", True),
+    ("git\tpush origin", True),
 ])
 def test_an_ask_rule_bash_call_is_waiting_for_approval_not_tool_time(tmp_path, command, gated):
     # field: one `git add … && git push` waited 2 h for the owner and read as 2 h of Bash

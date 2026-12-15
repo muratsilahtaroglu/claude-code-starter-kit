@@ -7,17 +7,9 @@
 # Fail-open trade-off (documented): if python3 is missing or stdin isn't JSON, we allow with a stderr
 # note rather than blocking every Bash call — this hook is belt-and-suspenders on top of rules.md, and
 # a broken guard must not brick the session. The gitleaks pre-commit hook + CI are the backstops.
-# First line = 1 when the call is a FOREGROUND wait loop (rule 5, decided here: heredoc bodies need
-# a real parser, not grep), the rest = the command.
-parsed="$(python3 -c 'import sys, json, re
-t = json.load(sys.stdin).get("tool_input", {})
-c = t.get("command", "") or ""
-# heredoc BODIES are data written somewhere (a script, a test table), not commands run now
-body = re.sub(r"<<-?[ \t]*([\x27\"]?)([A-Za-z_]\w*)\1[^\n]*\n.*?\n[ \t]*\2[ \t]*(?=\n|$)", "<<DATA", c, flags=re.S)
-flat = body.replace("\n", ";")
-loop = re.search(r"(^|[;&|({]|-c[ \t]+[\x27\"])[ \t]*(until|while)[ \t].*?;[ \t]*do([ \t;]|$)", flat)
-nap = re.search(r"sleep[ \t]+(([5-9]|[1-9][0-9]+)(\.[0-9]+)?s?(?![0-9.])|[0-9.]+[mhd])", flat)
-print("1" if loop and nap and not t.get("run_in_background") else "0"); print(c)' 2>/dev/null)" \
+# bash_input.py prints: line 1 = 1 when the call is a FOREGROUND wait loop (rule 5 — needs a real
+# parser: loop bodies, heredocs, quotes, `bash -c`), the rest = the command.
+parsed="$(python3 "$(dirname "$0")/bash_input.py" 2>/dev/null)" \
   || echo "block-dangerous.sh: could not parse hook input — allowing (check python3)" >&2
 waitloop="${parsed%%$'\n'*}"
 cmd="${parsed#*$'\n'}"
@@ -105,12 +97,11 @@ fi
 #    sleep 30; done"`. Field (one team, 7 days): 14 such loops held their sessions ~66 min, waiting
 #    for jobs the same agent had started (a background `make test`, a citation check) — the harness
 #    already WAKES the agent when a background job ends. The fix is to start the JOB in the
-#    background and stop, not to poll it. Scope: a `until`/`while` loop whose body sleeps >= 5 s
-#    (or m/h/d), in a call NOT run in the background; the keyword must sit in COMMAND position
-#    (`grep until notes` is not a loop), one-line or multi-line spelling. Heredoc BODIES are not
-#    scanned: writing a file that holds such a loop is data (a false positive blocked this very
-#    hook's own test edit). Decided in the python parse above. A short poll (a server's 1-2 s
-#    boot) and every background call stay allowed.
+#    background and stop, not to poll it. Scope (decided in bash_input.py, which documents it): an
+#    until/while loop in COMMAND position whose OWN body sleeps >= 5 s, incl. one handed to a shell
+#    (`bash -c '…'`, `bash <<EOF`). Allowed: a heredoc that is DATA (a false positive once blocked
+#    this hook's own test edit), quoted text, a loop ended by `&`, a 1-4 s poll, a sleep outside
+#    the loop, and every run_in_background call.
 if [ "$waitloop" = "1" ]; then
   block "a foreground wait loop (until/while … sleep). Start the JOB itself with run_in_background: true
   and end your turn — its completion notification wakes you; do NOT re-run it in the foreground.

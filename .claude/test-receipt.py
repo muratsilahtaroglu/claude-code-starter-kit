@@ -918,9 +918,9 @@ def _write_record(store, rec, stem):
     return path
 
 
-def open_waivers(recs, gate_keys):
+def open_waivers(recs, is_gate):
     last_gate = max((r.get("created", "") for r in recs
-                     if is_green(r) and r.get("selection_key") in gate_keys), default="")
+                     if is_green(r) and is_gate(r)), default="")
     return [r for r in recs if r.get("kind") == "waiver" and r.get("created", "") > last_gate]
 
 
@@ -948,28 +948,39 @@ KIT_STATE = {".claude/last-audit", ".claude/lessons-backlog", ".claude/tasks-bac
              ".claude/citation-debt"}
 
 
-def _kit_file(rel):
+def _kit_kind(rel):
+    """How a listed path enters the kit fingerprint: "content", "name" (presence only) or None.
+    Under tests/: the kit tests, conftest and every folder README by CONTENT, every other
+    test_*.py by NAME — a kit test checks each test file has a why-line in its README."""
     r = rel.replace(os.sep, "/")
     if _is_cache(r) or r in KIT_STATE:
-        return False
+        return None
     if r.startswith("tests/"):
         base = r.rsplit("/", 1)[-1]
-        return base == "conftest.py" or fnmatch.fnmatch(base, KIT_TEST_GLOB)
-    return True
+        if base in ("conftest.py", "README.md") or fnmatch.fnmatch(base, KIT_TEST_GLOB):
+            return "content"
+        return "name" if fnmatch.fnmatch(base, "test_*.py") else None
+    return "content"
 
 
 def kit_fingerprint(root, env_fp):
-    """sha256 over the content of every non-ignored kit-tooling file + the env key; None when git
-    cannot list the tree (then the kit tests always run). Links key by target, never followed."""
+    """-> (sha256, {rel: token}) over every non-ignored kit-tooling path + the env key; (None, {})
+    when git cannot list the tree — or when a kit path is a SYMLINK (its target's content is
+    outside what git lists): then the kit tests always run."""
     listed = _zlist(root, "ls-files", "-z", "-c", "-o", "--exclude-standard", "--", *KIT_SCOPE)
     if listed is None:
-        return None, 0
-    files = sorted({f for f in listed if _kit_file(f)})
-    h = hashlib.sha256(env_fp.encode())
-    for rel in files:
+        return None, {}
+    entries = {"<env>": env_fp}
+    linked = False
+    for rel in sorted(set(listed)):
+        kind = _kit_kind(rel)
+        if kind is None:
+            continue
         p = os.path.join(root, rel)
         if os.path.islink(p):
-            tok = "link:" + os.readlink(p)
+            linked, tok = True, "link:" + os.readlink(p)
+        elif kind == "name":
+            tok = "present" if os.path.lexists(p) else "missing"
         elif os.path.isfile(p):
             try:
                 tok = _file_digest(p)
@@ -977,27 +988,38 @@ def kit_fingerprint(root, env_fp):
                 tok = "unreadable"
         else:
             tok = "missing"
-        h.update(("%s\0%s\n" % (rel, tok)).encode("utf-8", "surrogateescape"))
-    return h.hexdigest(), files
+        entries[rel] = tok
+    h = hashlib.sha256()
+    for rel in sorted(entries):
+        h.update(("%s\0%s\n" % (rel, entries[rel])).encode("utf-8", "surrogateescape"))
+    return (None if linked else h.hexdigest()), entries
 
 
-def kit_tests_present(files):
+def kit_tests_present(entries):
     return any(f.startswith("tests/") and fnmatch.fnmatch(f.rsplit("/", 1)[-1], KIT_TEST_GLOB)
-               for f in files or ())
+               for f in entries or ())
 
 
 def _kit_stamp_path(root):
     return os.path.join(store_dir(root), "kit-green.json")
 
 
-def kit_plan(root, raw, mode, env_fp):
-    """-> (raw selection to run, kit dict). Only the DEFAULT selection is ever narrowed."""
-    kit = {"state": "n/a", "fp": None, "why": ""}
+def _changed(old, new):
+    if not isinstance(old, dict):
+        return []
+    return sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
+
+
+def kit_plan(root, raw, mode, env_fp, fp_root=None):
+    """-> (raw selection to run, kit dict). Only the DEFAULT selection is ever narrowed. The
+    fingerprint is taken in `fp_root` (a frozen run's snapshot — what will actually be tested);
+    the stamp lives in `root`'s store."""
+    kit = {"state": "n/a", "fp": None, "why": "", "entries": {}}
     if normalize_selection(root, raw) != list(DEFAULT_SELECTION):
         return raw, kit
-    fp, files = kit_fingerprint(root, env_fp)
-    kit["fp"] = fp
-    if not kit_tests_present(files):
+    fp, entries = kit_fingerprint(fp_root or root, env_fp)
+    kit.update(fp=fp, entries=entries)
+    if not kit_tests_present(entries):
         return raw, kit
     if mode == "always":
         kit.update(state="included", why="forced (KIT=1)")
@@ -1007,11 +1029,17 @@ def kit_plan(root, raw, mode, env_fp):
             stamp = json.load(fh)
     except (OSError, ValueError):
         stamp = None
-    if not isinstance(stamp, dict) or fp is None:
+    if fp is None:
+        kit.update(state="included", why="a kit path is a symlink (or git cannot list the tree) — "
+                   "its content cannot be proven unchanged")
+    elif not isinstance(stamp, dict):
         kit.update(state="included", why="no green kit-test run recorded on this repo yet")
     elif stamp.get("fp") != fp:
-        kit.update(state="included", why="the kit tooling they test changed since their green run %s"
-                   % str(stamp.get("at", "?"))[:16].replace("T", " "))
+        moved = _changed(stamp.get("entries"), entries)
+        kit.update(state="included", why="changed since their green run %s: %s" % (
+            str(stamp.get("at", "?"))[:16].replace("T", " "),
+            (", ".join(moved[:3]) + (" +%d more" % (len(moved) - 3) if len(moved) > 3 else ""))
+            if moved else "the kit tooling"))
     else:
         kit.update(state="skipped", why="the kit tooling they test is unchanged since their green "
                    "run %s (%s)" % (str(stamp.get("at", "?"))[:16].replace("T", " "), stamp.get("log", "?")))
@@ -1027,17 +1055,21 @@ def kit_say(kit):
         say("test-receipt: kit tests (%s) included — %s" % (KIT_TEST_GLOB, kit["why"]))
 
 
-def _gate_keys(root):
+def _gate_run(root):
+    """Is a receipt a gate run? The default selection — or its kit-narrowed form, but only when the
+    tool itself narrowed it (an auto-skip), never a hand-written --ignore-glob."""
     base = normalize_selection(root, DEFAULT_SELECTION)
-    return {_key(base), _key(base + [KIT_IGNORE])}
+    full, narrowed = _key(base), _key(base + [KIT_IGNORE])
+    return lambda r: r.get("selection_key") == full or (
+        r.get("selection_key") == narrowed and r.get("kit") == "skipped")
 
 
-def _context(args):
+def _context(args, snap=None):
     root = repo_root(args.root)
     pytest_cmd = shlex.split(args.pytest)
     env_fp, env_detail = env_fingerprint(root, os.environ, pytest_cmd)
     raw, kit = kit_plan(root, list(args.selection or DEFAULT_SELECTION),
-                        getattr(args, "kit", "auto"), env_fp)
+                        getattr(args, "kit", "auto"), env_fp, fp_root=snap)
     sel = normalize_selection(root, raw)
     specs = selection_specs(root, raw + pytest_cmd[1:])
     inputs = fingerprint_inputs(root, specs)
@@ -1101,7 +1133,7 @@ def cmd_run(args):
 
 
 def _run(args, snap):
-    root, pytest_cmd, raw, sel, specs, inputs, env_fp, env_detail, kit = _context(args)
+    root, pytest_cmd, raw, sel, specs, inputs, env_fp, env_detail, kit = _context(args, snap)
     kit_say(kit)
     run_root = snap or root
     live_fp = inputs["fp"]
@@ -1181,6 +1213,7 @@ def _run(args, snap):
             "changed_mid_run": [_key_path(run_root, p) for p in mid_run[:20]],
             "inputs_changed": moved_inputs[:20],
             "frozen": bool(snap), "live_tree_moved_while_freezing": bool(snap) and live_fp != inputs["fp"],
+            "kit": kit["state"],
         }
         rec.update(counts or {"tests": 0, "passed": 0, "failed": 0, "errors": 0, "skipped": 0})
         rec["junit"] = counts is not None
@@ -1226,7 +1259,8 @@ def _run(args, snap):
             and kit_fingerprint(run_root, env_fp)[0] == kit["fp"]:  # tooling unmoved while it ran
         tmp = _kit_stamp_path(root) + ".%d.tmp" % os.getpid()
         with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump({"fp": kit["fp"], "at": rec["created"], "log": rec["log"]}, fh)
+            json.dump({"fp": kit["fp"], "at": rec["created"], "log": rec["log"],
+                       "entries": kit["entries"]}, fh)
         os.replace(tmp, _kit_stamp_path(root))
     say(trailer.rstrip())
     say("# log: %s" % os.path.relpath(log, root))
@@ -1238,7 +1272,10 @@ def cmd_check(args):
     kit_say(kit)
     network = "allowed" if args.allow_network else "blocked"
     recs = load_records(store_dir(root))
-    same_sel = [r for r in recs if r.get("kind") == "run" and r.get("selection_key") == _key(sel)]
+    keys = {_key(sel)}
+    if kit["state"] == "skipped":  # a run that also ran the kit tests covers the narrowed selection
+        keys.add(_key(normalize_selection(root, [a for a in raw if a != KIT_IGNORE])))
+    same_sel = [r for r in recs if r.get("kind") == "run" and r.get("selection_key") in keys]
     cand = [r for r in same_sel if r.get("input_fp") == inputs["fp"] and r.get("env_fp") == env_fp
             and r.get("network") == network and is_green(r)]
     vouched = [r for r in cand if log_vouches(r)]
@@ -1258,7 +1295,7 @@ def cmd_check(args):
             "— nothing can be reused; point PYTEST at the environment's python: "
             "PYTEST='<venv>/bin/python -m pytest'" % args.pytest)
         return 1
-    for w in open_waivers(recs, _gate_keys(root)):
+    for w in open_waivers(recs, _gate_run(root)):
         say("WAIVER OPEN: %s by %s — %r (%s). The next gate run is mandatory before another move."
             % (w.get("created", "")[:16], w.get("by"), w.get("quote"), w.get("what", "")))
     if inputs["note"]:
@@ -1328,7 +1365,7 @@ def cmd_waive(args):
 def cmd_status(args):
     root = repo_root(args.root)
     recs = load_records(store_dir(root))
-    ws = open_waivers(recs, _gate_keys(root))
+    ws = open_waivers(recs, _gate_run(root))
     say("open waivers: %d" % len(ws))
     for w in ws:
         say("  %s by %s — %r %s" % (w["created"][:16], w.get("by"), w.get("quote"), w.get("what", "")))

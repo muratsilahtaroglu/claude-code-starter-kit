@@ -176,6 +176,21 @@ WAIT_LOOP_CASES = [
     (BLOCK, "cat > /dev/null <<'X'\nnote\nX\nuntil [ -f r ]; do sleep 9; done"),  # loop AFTER a heredoc
     (ALLOW, "cat > wait.sh <<'EOF'\nuntil [ -f r ]; do sleep 20; done\nEOF"),     # a heredoc BODY is data
     (ALLOW, "python3 - <<'PY'\nCASES = ['while x; do sleep 9; done']\nPY"),     # ... also inside Python
+    # review of the first cut: the sleep must be in THE LOOP'S OWN body, outside quotes
+    (ALLOW, "while read -r f; do echo $f; done < list; sleep 6"),
+    (ALLOW, "ls | while read f; do echo $f; done; echo 'sleep 5'"),
+    (ALLOW, "while true; do sleep 1; done; echo 'see sleep 9 in docs'"),
+    (ALLOW, "sleep 7; while read x; do :; done"),
+    (ALLOW, "sleep 30 & while kill -0 $!; do echo; sleep 1; done"),
+    (ALLOW, "until test -f x; do sleep 20; done &"),                          # backgrounded by `&`
+    (ALLOW, "nohup bash -c 'until test -f x; do sleep 20; done' >/dev/null 2>&1 &"),
+    (ALLOW, "git commit -m 'while x; do sleep 9; done'"),
+    (BLOCK, "bash <<'EOF'\nuntil [ -f r ]; do sleep 20; done\nEOF"),        # a heredoc FED TO A SHELL is code
+    (BLOCK, "bash -lc 'until [ -f r ]; do sleep 20; done'"),
+    (BLOCK, "if true; then while ! test -f r; do sleep 20; done; fi"),
+    (BLOCK, "! while pgrep x; do sleep 9; done"),
+    (BLOCK, "until test -f a && test -f b; do sleep 05; done"),
+    (BLOCK, "while :; do\n  for i in 1 2; do echo $i; done\n  sleep 30\ndone"),  # nested loop, sleep in the outer body
     (ALLOW, "until curl -sf localhost:8000/health; do sleep 1; done"),  # a short boot poll
     (ALLOW, "while read -r f; do wc -l \"$f\"; done < list.txt"),        # a loop, no sleep
     (ALLOW, "sleep 30 && make test"),                                     # no loop (the harness owns plain sleeps)

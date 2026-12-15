@@ -5,7 +5,9 @@
 
 `test_keel_hooks.py` — the kit's own hook regression matrix (240 cases: block-dangerous, incl. the
 FOREGROUND wait-loop rule — one-line and multi-line `until/while … sleep` blocked, a heredoc BODY,
-a short boot poll and every background call allowed, the background flag never hides another rule ·
+a short boot poll and every background call allowed, the background flag never hides another rule;
+the sleep must be in THE LOOP'S OWN body (not after it, not in quotes), a loop ended by `&` passes,
+`bash <<EOF` / `bash -lc` / `then while` / nested loops block ·
 owner-guard · reground TASKS parsing + repo invariants · the workspace-trust check that names
 allow rules withheld until the trust dialog is accepted, silent when trusted, when there are no
 allow rules, or when the config is unreadable · the review-DECAY check: an old delivery is named

@@ -768,6 +768,61 @@ def test_a_gate_run_that_skipped_the_kit_tests_settles_a_waiver(repo):
     assert b"SKIPPED" in r.stdout and b"open waivers: 0" in _tool(repo, "status").stdout
 
 
+def test_a_new_project_test_or_a_readme_edit_makes_the_kit_tests_due(repo):
+    # review: a kit test checks every tests/**/test_*.py has a why-line in its README — a new
+    # undocumented project test must bring the kit tests back, or that check silently stops
+    _kit_repo(repo)
+    assert _run(repo).returncode == 0
+    (repo / "tests" / "test_new.py").write_text("def test_n():\n    assert True\n")
+    r = _run(repo)
+    assert b"included" in r.stdout and b"tests/test_new.py" in r.stdout  # it names WHAT changed
+    assert _run(repo).returncode == 0 and b"SKIPPED" in _run(repo).stdout
+    (repo / "tests" / "test_new.py").write_text("def test_n():\n    assert 1\n")  # content: not kit input
+    assert b"SKIPPED" in _run(repo).stdout
+    (repo / "tests" / "README.md").write_text("why-lines\n")
+    assert b"tests/README.md" in _run(repo).stdout
+
+
+def test_check_reuses_a_run_that_also_ran_the_kit_tests(repo):
+    _kit_repo(repo)
+    assert _run(repo).returncode == 0  # included → stamps
+    c = _check(repo)
+    assert c.returncode == 0 and b"SKIPPED" in c.stdout and b"REUSE" in c.stdout, c.stdout
+
+
+def test_a_symlinked_kit_path_always_runs_the_kit_tests(repo):
+    shared = repo.parent / (repo.name + "-shared")
+    shared.mkdir()
+    (shared / "tool.py").write_text("V = 1\n")
+    os.symlink(str(shared), str(repo / ".claude"))
+    (repo / "tests" / "test_keel_tool.py").write_text("def test_k():\n    assert True\n")
+    assert _run(repo).returncode == 0
+    r = _run(repo)
+    assert b"symlink" in r.stdout and _passed(repo) == 2
+
+
+def test_a_hand_written_kit_ignore_never_settles_a_waiver(repo):
+    _kit_repo(repo)
+    assert _run(repo).returncode == 0
+    assert _tool(repo, "waive", "--by", "owner", "--quote", "ship it").returncode == 0
+    (repo / ".claude" / "tool.py").write_text("V = 9\n")  # the kit tests are due now
+    assert _run(repo, "tests", tr.KIT_IGNORE).returncode == 0
+    assert b"open waivers: 1" in _tool(repo, "status").stdout
+
+
+def test_a_frozen_run_decides_on_the_tree_it_will_test(repo, tmp_path):
+    _kit_repo(repo)
+    assert _run(repo).returncode == 0
+    snap = tmp_path / "snap"
+    shutil.copytree(str(repo), str(snap), symlinks=True)
+    (snap / ".claude" / "tool.py").write_text("V = 2\n")  # the snapshot differs from the live tree
+    env_fp = tr.env_fingerprint(str(repo), os.environ, PYTEST.split())[0]
+    raw, kit = tr.kit_plan(str(repo), ["tests"], "auto", env_fp)
+    assert kit["state"] == "skipped"
+    raw, kit = tr.kit_plan(str(repo), ["tests"], "auto", env_fp, fp_root=str(snap))
+    assert kit["state"] == "included" and tr.KIT_IGNORE not in raw
+
+
 def test_the_kits_makefile_passes_kit_to_both_run_and_check():
     mk = open(os.path.join(ROOT, "Makefile"), encoding="utf-8").read()
     assert mk.count("$(if $(KIT),--kit always)") == 2
