@@ -15,6 +15,7 @@ short poll (1-4 s); a sleep outside the loop. Every regex here is linear (no laz
 per start position — a 50 KB one-liner once took 23 s), and commands over MAX_CHARS are not
 scanned at all.
 """
+import bisect
 import re
 
 MAX_CHARS = 20000
@@ -28,7 +29,9 @@ _LOOP = re.compile(r"(?:^|[;&|({!\n]|\b(?:then|else|do)\b)[ \t]*(?:until|while)\
 # do/done count only in COMMAND position (`echo done`, `done.flag`, `case … done)` are words)
 _WORD = re.compile(r"(?:^|[;&|(\n])[ \t]*(do|done)(?=[\s;&|)<>]|$)")
 _NAP = re.compile(r"(?:^|[;&|({\s])sleep[ \t]+(?:0*(?:[5-9]|[1-9]\d+)(?:\.\d+)?s?(?![\d.\w])|[\d.]+[mhd]\b|infinity\b)")
-_BG = re.compile(r"[ \t]*(?:\d*[<>]&?[ \t]*\S+[ \t]*)*&(?!&)")
+# redirections (`>a`, `2>&1`, `&> log`) then a lone `&` — never `&&`, never the `&>` redirect.
+# The target excludes < > & so the repetition cannot re-split one token (it went exponential).
+_BG = re.compile(r"[ \t]*(?:(?:\d*|&)[<>]&?[ \t]*[^\s<>&]+[ \t]*)*&(?![&>])")
 
 
 def _strip_heredocs(command, units):
@@ -67,25 +70,33 @@ def _units(command):
 
 
 def _background(rest):
-    """Does the text right after a loop (or a `-c` script) send it to the background with `&`?"""
-    return bool(_BG.match(rest))
+    """Does the text right after a loop (or a `-c` script) send it to the background with `&` —
+    directly (`done &`, `done &> log &`) or at the end of its pipeline/subshell (`done | tee x &`,
+    `( … done ) &`)? Known gap: a later `wait` still holds the session; it is not followed."""
+    if _BG.match(rest):
+        return True
+    seg = re.split(r";|&&|\|\||\n", rest, maxsplit=1)[0]
+    return bool(re.search(r"(?<![&<>])&[ \t]*$", seg))
 
 
 def _loops(code):
     """Yield (condition + body, text after the matching `done`) for each until/while loop."""
     code = _QUOTED.sub("''", code)
+    # pair every do with its done ONCE (a stack) — rescanning per loop was quadratic on
+    # `while x; do` repeated without a done
+    dos, pair, stack = [], {}, []
+    for w in _WORD.finditer(code):
+        if w.group(1) == "do":
+            dos.append((w.start(), w.end()))
+            stack.append(len(dos) - 1)
+        elif stack:
+            pair[stack.pop()] = w
+    starts = [d[0] for d in dos]
     for m in _LOOP.finditer(code):
-        depth, body_start = 0, None
-        for w in _WORD.finditer(code, m.end() - 1):
-            if w.group(1) == "do":
-                depth += 1
-                if body_start is None:
-                    body_start = w.end()
-            else:
-                depth -= 1
-                if depth == 0 and body_start is not None:
-                    yield code[m.end():w.start()], code[w.end():]
-                    break
+        i = bisect.bisect_left(starts, m.end() - 1)
+        if i < len(dos) and i in pair:
+            done = pair[i]
+            yield code[m.end():done.start()], code[done.end():]
 
 
 def wait_loop(command, background=False):

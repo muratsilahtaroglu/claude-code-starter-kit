@@ -14,16 +14,20 @@ parsed="$(python3 -c 'import sys, json
 t = json.load(sys.stdin).get("tool_input", {})
 c = t.get("command", "") or ""
 w = "0"
+import signal
+armed = hasattr(signal, "SIGALRM")  # absent on Windows: the parse is linear, run it unarmed
 try:
-    import signal
-    signal.signal(signal.SIGALRM, lambda *a: (_ for _ in ()).throw(TimeoutError()))
-    signal.alarm(2)
+    if armed:
+        signal.signal(signal.SIGALRM, lambda *a: (_ for _ in ()).throw(TimeoutError()))
+        signal.alarm(2)
     sys.path.insert(0, sys.argv[1])
     import bash_input
     w = "1" if bash_input.wait_loop(c, bool(t.get("run_in_background"))) else "0"
-    signal.alarm(0)
 except BaseException:
     w = "0"
+finally:
+    if armed:
+        signal.alarm(0)
 print(w); print(c)' "$(dirname "$0")" 2>/dev/null)" \
   || echo "block-dangerous.sh: could not parse hook input — allowing (check python3)" >&2
 waitloop="${parsed%%$'\n'*}"

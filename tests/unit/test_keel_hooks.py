@@ -198,6 +198,11 @@ WAIT_LOOP_CASES = [
     (BLOCK, "while sleep 10; do test -f x && break; done"),
     (ALLOW, "until test -f x; do sleep 20; done & sleep 1; echo hi"),
     (ALLOW, "until test -f x; do sleep 20; done >/dev/null 2>&1 & disown"),
+    # review round 3: `&>` is a redirect, not background; a pipeline/subshell ended by & is background
+    (BLOCK, "while true; do sleep 20; done &> log"),
+    (ALLOW, "while true; do sleep 20; done &> log &"),
+    (ALLOW, "while true; do sleep 20; done | tee log &"),
+    (ALLOW, "( while true; do sleep 20; done ) &"),
     (ALLOW, "until curl -sf localhost:8000/health; do sleep 1; done"),  # a short boot poll
     (ALLOW, "while read -r f; do wc -l \"$f\"; done < list.txt"),        # a loop, no sleep
     (ALLOW, "sleep 30 && make test"),                                     # no loop (the harness owns plain sleeps)
@@ -237,7 +242,9 @@ def test_the_wait_loop_parse_itself_is_linear():
     bi = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bi)
     for cmd in ("echo " + "x" * 19000, "cat <<E\n" + "y" * 19000, "echo " + "<<E " * 4700,
-                "while true; do " + "a " * 9000 + "sleep 20; done"):
+                "while true; do " + "a " * 9000 + "sleep 20; done",
+                "while x; do sleep 9; done " + ">a" * 6000,  # round 3: redirect run went exponential
+                "while x; do " * 1500):
         t0 = time.time()
         bi.wait_loop(cmd)
         assert time.time() - t0 < 0.5, cmd[:20]
