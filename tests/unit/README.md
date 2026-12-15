@@ -64,6 +64,15 @@ projects untouched · fails open · the block is logged with @attribution). Orig
 team design of 2026-08-19 — a permission rule cannot express "by target", so the topology had to
 become a hook (`reports/2026-08-19-agent-team-messaging.md`). KIT-OWNED.
 
+`test_keel_live.py` — live rounds (`/keel-live-round`) and the board server's one write route:
+a step must be able to FAIL · a ✅ literal may not also sit on the fail/void path (case- and
+space-folded) · rehearsal inputs must be two different inputs, never the owner's `type_text` ·
+`type_text` is one copyable line · atomic `CT-MMDD-n` allocation, a frozen `round.json`, nothing left
+behind by an invalid draft · `live_authors` · fail-closed `live_prewrite` · verdicts appended with
+the server's own identity, commit and app-path dirtiness · a child round makes unmarked tests STALE
+and the server refuses them (409) · POST guards (token, Host, Origin, content type, size) · the
+page and `/api/live` work without a board snapshot · `reserved_ports`. KIT-OWNED.
+
 `test_keel_board.py` — the human work board (`/keel-board`, 72 cases: item-id spellings from the
 field (`me137r2`, `CO-LO r9`, `ka4/1`, `E-abs`) with git shas and plain words rejected · free-text
 id columns · TR/EN status tokens + a project's own map · index status as the last field, inside

@@ -571,7 +571,7 @@ def _read(path: str, limit: int | None = None):
 
 def load_config(root: str) -> dict:
     cfg = {"lang": "en", "port": 8765, "status_map": {}, "proposals_per_board": 10,
-           "git_days": 30}
+           "git_days": 30, "reserved_ports": []}
     raw = _read(os.path.join(root, ".claude", "keel-board.json"))
     if raw:
         try:

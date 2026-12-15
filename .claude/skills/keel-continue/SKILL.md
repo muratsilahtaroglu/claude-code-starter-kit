@@ -105,6 +105,8 @@ The verdicts differ, because the orchestrator takes no work items of its own (§
    round into a cache hit. Input 1 fails → the step goes back to its lane, not to the owner; a
    behaviour that could not be produced goes as "not produced in rehearsal", never as an expected
    PASS. Field: the first time a gate met a real model sentence was on the owner's screen.
+   Where `.claude/keel_board/live.py` exists, the sliced and rehearsed list goes to the owner as a
+   live round (`/keel-live-round`): a round file plus a page link, not a Markdown box to answer in chat.
    **Boundary sweep on every T2 before the owner sees it** (findings, not a fix round): the smallest
    and largest value of any limit argument · a value that does not exist · the same concept in a
    second spelling (case, language, underscore) — through the entry point the USER hits, not a

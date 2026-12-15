@@ -84,6 +84,32 @@ pre.doc { white-space: pre-wrap; word-break: break-word; background: var(--bg); 
 .bar i { display: block; }
 .muted { color: var(--muted); }
 .empty { color: var(--muted); padding: 20px; text-align: center; }
+.lv-banner { border-radius: 6px; padding: 8px 12px; margin: 8px 0; font-size: 13px; }
+.lv-red { background: #b23b3b22; border: 1px solid var(--s-blocked); color: var(--ink); }
+.lv-grey { background: var(--chip); border: 1px solid var(--line); color: var(--muted); }
+.lv-test { margin-bottom: 14px; border-left: 4px solid var(--line); }
+.lv-test.v-pass { border-left-color: var(--s-closed); } .lv-test.v-fail { border-left-color: var(--s-blocked); }
+.lv-test.v-void { border-left-color: var(--s-unknown); } .lv-test.v-skip { border-left-color: var(--s-parked); }
+.lv-test.stale { opacity: .62; }
+.lv-test h3 { margin: 0 0 6px; font-size: 14.5px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.lv-step { margin: 6px 0 6px 4px; font-size: 13.5px; }
+.lv-type { display: flex; gap: 6px; align-items: stretch; margin: 4px 0; }
+.lv-type code { flex: 1; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px;
+  font: 13.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
+.btn { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 6px; padding: 5px 11px;
+  cursor: pointer; font: inherit; font-size: 13px; }
+.btn:hover { border-color: var(--accent); } .btn[disabled] { opacity: .45; cursor: not-allowed; }
+.btn.pass.on, .btn.pass:hover { background: var(--s-closed); color: #fff; }
+.btn.fail.on, .btn.fail:hover { background: var(--s-blocked); color: #fff; }
+.btn.void.on, .btn.void:hover { background: var(--s-unknown); color: #fff; }
+.btn.skip.on, .btn.skip:hover { background: var(--s-parked); color: #fff; }
+.lv-out { display: grid; grid-template-columns: 22px 1fr; gap: 3px 6px; font-size: 13px; margin: 8px 0; }
+.lv-act { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.lv-act input { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel);
+  color: var(--ink); min-width: 180px; flex: 1; }
+.lv-msg { font-size: 12.5px; } .lv-ok { color: var(--s-closed); } .lv-err { color: var(--s-blocked); }
+.lv-hist { font-size: 12px; color: var(--muted); margin-top: 6px; }
+.lv-round { cursor: pointer; margin-bottom: 8px; } .lv-round:hover { border-color: var(--accent); }
 @media (max-width: 640px) {
   header, main { padding-left: 16px; padding-right: 16px; }
   dl { grid-template-columns: 1fr; }
@@ -150,6 +176,32 @@ const T = {
 };
 let lang = (() => { try { return localStorage.getItem("kb-lang") || null; } catch (e) { return null; } })()
   || (T[LANG0] ? LANG0 : "en");
+const TOKEN = "__KEEL_TOKEN__";
+const TL = {
+  en: { tab: "Live rounds", open: "Open", done: "Completed", none: "No live rounds yet — a reviewing session writes one with /keel-live-round.",
+    search: "Search item id, round or title…", back: "← all rounds", est: "min", rerunOf: "re-run of", supersededBy: "re-run in",
+    serving: "serving", nowServing: "server now at", codeDiff: "The code under test differs from the one this round was written for",
+    dirty: "the app paths have uncommitted changes", dirtyOnly: "The app paths have uncommitted changes — what you test may not be the committed code", pre: "Before you start", chat: "chat name", why: "Why",
+    copy: "copy", copied: "copied", pass: "PASSED", fail: "FAILED", void: "DOESN'T COUNT", skip: "skip",
+    observed: "What I saw on screen (required for FAILED / DOESN'T COUNT)", comment: "Comment (optional)", reason: "skip: one word",
+    saved: "✓ saved", stale: "STALE — this test was re-run or its item re-delivered; do not run it as live",
+    notProduced: "could not be produced in rehearsal — NOT an expected PASS", history: "history",
+    servedOther: "marked while the server ran", tests: "tests", errors: "Unreadable rounds", marked: "marked",
+    st: { open: "open", done: "done", stale: "stale" } },
+  tr: { tab: "Canlı turlar", open: "Açık", done: "Tamamlanan", none: "Henüz canlı tur yok — review eden oturum /keel-live-round ile yazar.",
+    search: "Madde kimliği, tur veya başlık ara…", back: "← tüm turlar", est: "dk", rerunOf: "tekrarı:", supersededBy: "tekrarı yapıldı:",
+    serving: "sunucu", nowServing: "sunucu şu an", codeDiff: "Test edilen kod, bu turun yazıldığı koddan farklı",
+    dirty: "uygulama yollarında commit edilmemiş değişiklik var", dirtyOnly: "Uygulama yollarında commit edilmemiş değişiklik var — test ettiğiniz, commit edilmiş kod olmayabilir", pre: "Başlamadan önce", chat: "sohbet adı", why: "Neden",
+    copy: "kopyala", copied: "kopyalandı", pass: "GEÇTİ", fail: "KALDI", void: "SAYILMAZ", skip: "atla",
+    observed: "Ekranda gördüğüm (KALDI / SAYILMAZ için zorunlu)", comment: "Yorum (isteğe bağlı)", reason: "atla: tek kelime neden",
+    saved: "✓ kayıtlı", stale: "BAYAT — bu test yeniden koşuldu ya da maddesi yeniden teslim edildi; canlı diye koşmayın",
+    notProduced: "provada üretilemedi — beklenen PASS değil", history: "geçmiş",
+    servedOther: "işaretlendiğinde sunucu", tests: "test", errors: "Okunamayan turlar", marked: "işaretli",
+    st: { open: "açık", done: "bitti", stale: "bayat" } },
+};
+const LL = () => TL[lang];
+let LV = null, boardErr = "";
+const lstate = { round: "", q: "", draft: {}, msg: {} };
 let B = null, tab = "board";
 const state = { q: "", person: "", phase: "", origin: "", conf: "", closedDays: 14, scope: "" };
 const LIVE = ["assigned", "working", "blocked", "parked", "delivered", "verified"];
@@ -166,14 +218,38 @@ function confBadge(p) {
 }
 const daysAgo = d => d ? (Date.now() - new Date(d).getTime()) / 864e5 : Infinity;
 
+const getJSON = u => fetch(u).then(r => r.json()).catch(e => ({ error: String(e) }));
 async function load() {
-  const r = await fetch("/api/board");
-  const j = await r.json();
-  if (j.error) { document.getElementById("main").innerHTML = `<div class="card">${esc(j.error)}</div>`; return; }
-  B = j; render();
+  const [jb, jl] = await Promise.all([getJSON("/api/board"), getJSON("/api/live")]);
+  if (jb.error) { B = null; boardErr = jb.error; } else B = jb;
+  LV = jl;
+  if (!B) tab = "live";
+  else if (LV && LV.rounds && LV.rounds.some(r => r.state === "open") && !sessionStorage.getItem("kb-tab")) tab = "live";
+  fromHash();
+  render();
 }
+// a round is linkable: http://127.0.0.1:<port>/#CT-1215-2 opens it directly
+function fromHash() {
+  const h = decodeURIComponent((location.hash || "").slice(1));
+  if (/^CT-\d{4}-\d+$/.test(h)) { tab = "live"; lstate.round = h; }
+}
+function setHash(id) {
+  try { history.replaceState(null, "", id ? "#" + id : location.pathname + location.search); } catch (e) {}
+}
+window.addEventListener("hashchange", () => { fromHash(); render(); });
+async function reloadLive() { LV = await getJSON("/api/live"); render(); }
 
 function header() {
+  const tabs = ["overview", "board", "live", "unplanned", "people", "health"];
+  const tabName = t => t === "live" ? LL().tab : L()[t];
+  document.getElementById("tabs").innerHTML = tabs.map(t => `<button data-t="${t}" class="${t === tab ? "on" : ""}">${esc(tabName(t))}</button>`).join("");
+  document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { tab = b.dataset.t; lstate.round = ""; setHash(""); try { sessionStorage.setItem("kb-tab", tab); } catch (e) {} render(); });
+  if (!B) {
+    document.getElementById("sub").innerHTML = `<span class="link" id="lng">${lang === "tr" ? "EN" : "TR"}</span>`;
+    document.getElementById("lng").onclick = () => { lang = lang === "tr" ? "en" : "tr"; try { localStorage.setItem("kb-lang", lang); } catch (e) {} render(); };
+    document.getElementById("focus").innerHTML = "";
+    return;
+  }
   document.getElementById("title").textContent = B.project;
   const age = daysAgo(B.generated_at);
   const v = B.current_versions.length ? B.current_versions.join(", ") : "—";
@@ -183,16 +259,14 @@ function header() {
     ` · ${esc(L().kit)} ${esc(B.kit_version || "?")} · <span class="link" id="lng">${lang === "tr" ? "EN" : "TR"}</span>`;
   document.getElementById("lng").onclick = () => { lang = lang === "tr" ? "en" : "tr"; try { localStorage.setItem("kb-lang", lang); } catch (e) {} render(); };
   document.getElementById("focus").innerHTML = B.current_focus ? `<b>${esc(L().focus)}:</b> ${esc(B.current_focus)}` : "";
-  const tabs = ["overview", "board", "unplanned", "people", "health"];
-  document.getElementById("tabs").innerHTML = tabs.map(t => `<button data-t="${t}" class="${t === tab ? "on" : ""}">${esc(L()[t])}</button>`).join("");
-  document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { tab = b.dataset.t; render(); });
 }
 
 function render() {
-  if (!B) return;
   document.documentElement.lang = lang;
   header();
   const m = document.getElementById("main");
+  if (tab === "live") { m.innerHTML = live(); bindLive(m); return; }
+  if (!B) { m.innerHTML = `<div class="card">${esc(boardErr)}</div>`; return; }
   m.innerHTML = ({ overview, board, unplanned, people, health })[tab]();
   m.querySelectorAll("[data-item]").forEach(el => el.onclick = () => openItem(el.dataset.item));
   m.querySelectorAll("[data-f]").forEach(el => el.oninput = el.onchange = () => { state[el.dataset.f] = el.value; renderKeepFocus(el.dataset.f); });
@@ -350,6 +424,117 @@ function openItem(id) {
     box.innerHTML = `<h2>${esc(el.dataset.file)}</h2><pre class="doc">${esc(r.ok ? await r.text() : r.status + " " + await r.text())}</pre>`;
     box.scrollIntoView({ behavior: "smooth" });
   });
+}
+
+// ---------------------------------------------------------------- live rounds
+const VCH = { pass: "✅", fail: "❌", void: "⚪", skip: "⏭" };
+function lvRound(id) { return (LV.rounds || []).find(r => r.round.id === id); }
+function live() {
+  if (!LV) return `<div class="empty">…</div>`;
+  if (LV.error) return `<div class="card">${esc(LV.error)}</div>`;
+  if (lstate.round && lvRound(lstate.round)) return roundView(lvRound(lstate.round));
+  const R = LV.rounds || [];
+  if (!R.length) return `<div class="empty">${esc(LL().none)}</div>`;
+  const q = lstate.q.toLowerCase();
+  const hit = r => !q || [r.round.id, r.round.title, ...r.round.tests.flatMap(t => t.item_refs)].join(" ").toLowerCase().includes(q);
+  const prog = r => { const n = r.round.tests.length, c = r.counts, m = c.pass + c.fail + c.void + c.skip;
+    return `<div class="bar" style="margin-top:6px">${["pass", "fail", "void", "skip"].map(k => c[k] ? `<i style="width:${100 * c[k] / n}%;background:var(--s-${{ pass: "closed", fail: "blocked", void: "unknown", skip: "parked" }[k]})"></i>` : "").join("")}</div>
+      <small class="muted">${m}/${n} ${esc(LL().marked)}</small>`; };
+  const open = R.filter(r => r.state === "open" && hit(r));
+  const rest = R.filter(r => r.state !== "open" && hit(r));
+  return `<div class="filters"><input data-lf="q" placeholder="${esc(LL().search)}" value="${esc(lstate.q)}" style="min-width:280px"></div>
+    <h2>${esc(LL().open)} (${open.length})</h2>
+    ${open.map(r => `<div class="card lv-round" data-round="${esc(r.round.id)}"><b>${esc(r.round.id)}</b> · ${esc(r.round.title)}
+      <span class="muted"> · ~${r.round.est_minutes} ${esc(LL().est)} · ${r.round.tests.length} ${esc(LL().tests)}${r.round.parent ? ` · ${esc(LL().rerunOf)} ${esc(r.round.parent)}` : ""}</span>${prog(r)}</div>`).join("") || `<div class="muted">—</div>`}
+    <h2>${esc(LL().done)} (${rest.length})</h2>
+    <div class="card"><table>${rest.map(r => `<tr class="lv-round" data-round="${esc(r.round.id)}"><td><b>${esc(r.round.id)}</b></td><td class="muted">${esc(r.round.date)}</td>
+      <td>✅ ${r.counts.pass} ❌ ${r.counts.fail} ⚪ ${r.counts.void}${r.counts.skip ? " ⏭ " + r.counts.skip : ""}${r.counts.stale ? ` <span class="chip">${esc(LL().st.stale)} ${r.counts.stale}</span>` : ""}</td>
+      <td>${esc(r.round.title)}</td><td class="muted">${esc([...new Set(r.round.tests.flatMap(t => t.item_refs))].join(", "))}</td></tr>`).join("") || `<tr><td class="muted">—</td></tr>`}</table></div>
+    ${(LV.errors || []).length ? `<h2>${esc(LL().errors)}</h2><div class="card">${LV.errors.map(e => `<div><b>${esc(e.dir)}</b> <span class="muted">${esc(e.error)}</span></div>`).join("")}</div>` : ""}`;
+}
+function sameCommit(a, b) { return !a || !b || a.slice(0, 7) === b.slice(0, 7); }
+function roundView(r) {
+  const R = r.round, lt = r.latest || {};
+  const diff = !sameCommit(LV.now_commit, R.serving_commit);
+  const dirtyOnly = !diff && LV.now_dirty;
+  const banner = diff ? `<div class="lv-banner lv-red">⚠ ${esc(LL().codeDiff)}: ${esc(LL().serving)} <b>${esc(R.serving_commit || "?")}</b> → ${esc(LL().nowServing)} <b>${esc(LV.now_commit || "?")}</b>${LV.now_dirty ? " · " + esc(LL().dirty) : ""}</div>`
+    : dirtyOnly ? `<div class="lv-banner lv-red">⚠ ${esc(LL().dirtyOnly)} (${esc(LV.now_commit || "?")})</div>` : "";
+  const sup = r.superseded_by.length ? `<div class="lv-banner lv-grey">${esc(LL().supersededBy)} ${r.superseded_by.map(x => `<span class="link" data-round="${esc(x)}">${esc(x)}</span>`).join(", ")}</div>` : "";
+  const pre = R.preconditions.map((p, i) => { const v = lt["pre:" + i]; const on = v && v.verdict === "checked";
+    return `<label style="display:block;margin:3px 0"><input type="checkbox" data-pre="${i}" ${on ? "checked" : ""}> ${esc(p)}</label>`; }).join("");
+  return `<div><span class="link" data-back="1">${esc(LL().back)}</span></div>
+    <h2 style="margin-top:10px">${esc(R.id)} · ${esc(R.title)}</h2>
+    <div class="muted">${esc(R.date)} · ${esc(R.author)} · ${esc(LL().serving)} ${esc(R.serving_commit || "?")} · ~${R.est_minutes} ${esc(LL().est)}${R.parent ? ` · ${esc(LL().rerunOf)} <span class="link" data-round="${esc(R.parent)}">${esc(R.parent)}</span>` : ""}</div>
+    ${banner}${sup}
+    <div class="card" style="margin:10px 0">${esc(R.what)}${pre ? `<h2 style="margin-top:10px">${esc(LL().pre)}</h2>${pre}` : ""}</div>
+    ${R.tests.map(t => testCard(r, t)).join("")}`;
+}
+function testCard(r, t) {
+  const v = (r.latest || {})[t.id], stale = r.stale.includes(t.id) && !(v && VCH[v.verdict]);
+  const d = lstate.draft[t.id] || (lstate.draft[t.id] = { observed: "", comment: "", reason: "" });
+  const hist = r.verdicts.filter(x => x.test === t.id);
+  const copyBtn = txt => `<button class="btn" data-copy="${esc(txt)}">${esc(LL().copy)}</button>`;
+  const msg = lstate.msg[t.id];
+  return `<div class="card lv-test ${v && VCH[v.verdict] ? "v-" + v.verdict : ""} ${stale ? "stale" : ""}">
+    <h3>${esc(t.id)} · ${esc(t.title)} ${v && VCH[v.verdict] ? `<span class="chip">${VCH[v.verdict]} ${esc(LL()[v.verdict])}</span>` : ""}</h3>
+    ${stale ? `<div class="lv-banner lv-grey">${esc(LL().stale)}</div>` : ""}
+    ${t.chat_name ? `<div class="lv-type"><span class="muted" style="align-self:center">${esc(LL().chat)}:</span><code>${esc(t.chat_name)}</code>${copyBtn(t.chat_name)}</div>` : ""}
+    <div class="muted" style="font-size:13px"><b>${esc(LL().why)}:</b> ${esc(t.why)} ${t.item_refs.map(x => `<span class="chip">${esc(x)}</span>`).join(" ")}</div>
+    ${t.steps.map((s, i) => `<div class="lv-step"><b>${i + 1}.</b> ${esc(s.do)}
+      ${s.type_text ? `<div class="lv-type"><code>${esc(s.type_text)}</code>${copyBtn(s.type_text)}</div>` : ""}
+      ${s.look ? `<div class="muted">👁 ${esc(s.look)}</div>` : ""}</div>`).join("")}
+    <div class="lv-out"><span>✅</span><span>${esc(t.pass_when)}</span><span>❌</span><span>${esc(t.fail_when)}</span>
+      ${t.void_when ? `<span>⚪</span><span>${esc(t.void_when)}</span>` : ""}</div>
+    ${t.rehearsal.outcome === "not_produced" ? `<div class="lv-banner lv-red">${esc(LL().notProduced)}</div>` : ""}
+    <div class="lv-act" data-test="${esc(t.id)}">
+      <input data-d="observed" placeholder="${esc(LL().observed)}" value="${esc(d.observed)}" ${stale ? "disabled" : ""}>
+      <input data-d="comment" placeholder="${esc(LL().comment)}" value="${esc(d.comment)}" ${stale ? "disabled" : ""}>
+    </div>
+    <div class="lv-act" data-test="${esc(t.id)}">
+      ${["pass", "fail", "void"].map(k => `<button class="btn ${k} ${v && v.verdict === k ? "on" : ""}" data-v="${k}" ${stale ? "disabled" : ""}>${VCH[k]} ${esc(LL()[k])}</button>`).join("")}
+      <input data-d="reason" placeholder="${esc(LL().reason)}" value="${esc(d.reason)}" style="min-width:120px;flex:0" ${stale ? "disabled" : ""}>
+      <button class="btn skip ${v && v.verdict === "skip" ? "on" : ""}" data-v="skip" ${stale ? "disabled" : ""}>${VCH.skip} ${esc(LL().skip)}</button>
+      ${msg ? `<span class="lv-msg ${msg.ok ? "lv-ok" : "lv-err"}">${esc(msg.text)}</span>` : ""}
+    </div>
+    ${hist.length ? `<div class="lv-hist">${esc(LL().history)}: ${hist.map(h => `${esc((h.at || "").replace("T", " ").slice(0, 16))} ${VCH[h.verdict] || ""} ${esc(LL()[h.verdict] || h.verdict)}${h.observed ? " — “" + esc(h.observed) + "”" : ""}${h.comment ? " // " + esc(h.comment) : ""}${!sameCommit(h.serving_commit, r.round.serving_commit) || h.serving_dirty ? ` <span class="lv-err">[${esc(LL().servedOther)} ${esc(h.serving_commit || "?")}${h.serving_dirty ? "*" : ""}]</span>` : ""}`).join(" · ")}</div>` : ""}
+  </div>`;
+}
+async function post(round, test, verdict, extra) {
+  const r = await fetch("/api/live/verdict", { method: "POST", headers: { "Content-Type": "application/json", "X-Keel-Token": TOKEN },
+    body: JSON.stringify(Object.assign({ round, test, verdict }, extra || {})) });
+  let j = {}; try { j = await r.json(); } catch (e) { j = { error: r.status + "" }; }
+  return r.ok ? { ok: true } : { ok: false, text: j.error || String(r.status) };
+}
+function bindLive(m) {
+  m.querySelectorAll("[data-round]").forEach(el => el.onclick = e => { e.stopPropagation(); lstate.round = el.dataset.round; setHash(lstate.round); render(); window.scrollTo(0, 0); });
+  m.querySelectorAll("[data-back]").forEach(el => el.onclick = () => { lstate.round = ""; setHash(""); render(); });
+  m.querySelectorAll("[data-lf]").forEach(el => el.oninput = () => { lstate.q = el.value; renderKeepLive(); });
+  m.querySelectorAll("[data-copy]").forEach(el => el.onclick = async () => {
+    const txt = el.dataset.copy;   // the inner text only: no «», no frame characters, trimmed
+    try { await navigator.clipboard.writeText(txt); }
+    catch (e) { const ta = document.createElement("textarea"); ta.value = txt; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); }
+    const old = el.textContent; el.textContent = LL().copied; setTimeout(() => { el.textContent = old; }, 1200);
+  });
+  m.querySelectorAll("[data-d]").forEach(el => el.oninput = () => {
+    const id = el.closest("[data-test]").dataset.test; (lstate.draft[id] = lstate.draft[id] || {})[el.dataset.d] = el.value; });
+  m.querySelectorAll("[data-v]").forEach(el => el.onclick = async () => {
+    const id = el.closest("[data-test]").dataset.test, d = lstate.draft[id] || {};
+    const res = await post(lstate.round, id, el.dataset.v, { observed: d.observed || "", comment: d.comment || "", reason: d.reason || "" });
+    lstate.msg[id] = res.ok ? { ok: true, text: LL().saved } : res;
+    if (res.ok) lstate.draft[id] = { observed: "", comment: "", reason: "" };
+    await reloadLive();
+  });
+  m.querySelectorAll("[data-pre]").forEach(el => el.onchange = async () => {
+    const res = await post(lstate.round, "pre:" + el.dataset.pre, el.checked ? "checked" : "unchecked");
+    if (!res.ok) alert(res.text);
+    await reloadLive();
+  });
+}
+function renderKeepLive() {
+  const pos = document.activeElement && document.activeElement.selectionStart;
+  render();
+  const el = document.querySelector("[data-lf]");
+  if (el) { el.focus(); if (pos != null) try { el.setSelectionRange(pos, pos); } catch (e) {} }
 }
 document.addEventListener("keydown", e => { if (e.key === "Escape") document.getElementById("drawer").classList.remove("open"); });
 load();

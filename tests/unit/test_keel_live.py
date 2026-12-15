@@ -1,0 +1,343 @@
+"""Regression matrix for live rounds (`/keel-live-round`, `.claude/keel_board/live.py` + the board
+server's one write route).
+
+WHY THIS FILE EXISTS. The owner's hands-on rounds used to be Markdown boxes answered in chat and
+transcribed by another session. The rules the field learned for a good owner step were checked by
+eye. The page also adds the board server's FIRST write route, so the browser-side guards need pins:
+- a step must be able to FAIL;
+- a ✅ string must not also sit on the defect path;
+- never rehearse on the owner's own input;
+- a frozen round is never overwritten;
+- the guards are the token, Host/Origin, size, content type, and refusing a mark on a test a newer
+  round re-ran.
+
+KIT-OWNED FILE (`/keel-update` TOOLING exception, `tests/unit/test_keel_*.py`).
+"""
+
+import http.client
+import importlib
+import json
+import os
+import subprocess
+import sys
+import threading
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("pydantic", reason="live rounds need pydantic: make tools-install")
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / ".claude" / "keel_board"))
+live = importlib.import_module("live")
+server = importlib.import_module("server")
+
+
+def _test(**kw):
+    t = {"id": "T1", "title": "multiplier", "why": "ab1 r2 — showed 1", "item_refs": ["ab1"],
+         "steps": [{"do": "open a new chat and type", "type_text": "How many times did X grow?",
+                    "look": "the explanation line"}],
+         "pass_when": "the line says «03-01→07-01 ratio»", "fail_when": "«first→last ratio» or «1x»",
+         "void_when": "no calculation (known separate defect)",
+         "rehearsal": {"inputs": ["How many times did Y grow?", "How much did Z rise?"],
+                       "outcome": "produced"}}
+    t.update(kw)
+    return t
+
+
+def _draft(**kw):
+    d = {"title": "date reading", "what": "multiplier wording", "est_minutes": 20,
+         "preconditions": ["server restarted"], "tests": [_test()]}
+    d.update(kw)
+    return d
+
+
+def _git(p, *a):
+    subprocess.run(["git", "-C", str(p), *a], check=True, capture_output=True,
+                   env=dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t"))
+
+
+@pytest.fixture()
+def proj(tmp_path):
+    p = tmp_path / "proj"
+    (p / "app").mkdir(parents=True)
+    (p / ".claude").mkdir()
+    (p / "app" / "x.py").write_text("a\n")
+    _git(p, "init", "-q")
+    _git(p, "add", "-A")
+    _git(p, "commit", "-qm", "init")
+    return p
+
+
+def _cfg(p, **kw):
+    (p / ".claude" / "keel-board.json").write_text(json.dumps(kw))
+
+
+# --- the model: what a good owner step is --------------------------------------------------------
+
+def test_a_valid_draft_passes():
+    live.LiveRound.model_validate(_draft())
+
+
+@pytest.mark.parametrize("kw,msg", [
+    ({"fail_when": "  "}, "must be able to FAIL"),
+    ({"fail_when": "the screen shows «03-01→07-01  RATIO»"}, "also appears"),   # case + spaces folded
+    ({"void_when": "«03-01→07-01 ratio» but no number"}, "also appears"),
+    ({"rehearsal": {"inputs": ["How many times did X grow?", "other"], "outcome": "produced"}},
+     "equals the owner's type_text"),
+    ({"rehearsal": {"inputs": ["same", " SAME "], "outcome": "produced"}}, "two DIFFERENT"),
+    ({"rehearsal": {"inputs": ["only one"], "outcome": "produced"}}, "two DIFFERENT"),
+    ({"steps": []}, "at least 1"),
+])
+def test_bad_tests_are_refused(kw, msg):
+    with pytest.raises(Exception) as e:
+        live.LiveRound.model_validate(_draft(tests=[_test(**kw)]))
+    assert msg in str(e.value)
+
+
+@pytest.mark.parametrize("txt", ["say «this»", "a │ b", "use `x`", "two\nlines", "cr\rhere"])
+def test_type_text_is_one_clean_copyable_line(txt):
+    with pytest.raises(Exception, match="one clean line"):
+        live.Step(do="type", type_text=txt)
+
+
+def test_round_level_checks():
+    with pytest.raises(Exception, match="duplicate"):
+        live.LiveRound.model_validate(_draft(tests=[_test(), _test()]))
+    with pytest.raises(Exception, match="not a round id"):
+        live.LiveRound.model_validate(_draft(parent="round one"))
+    with pytest.raises(Exception, match="does not start with"):
+        live.LiveRound.model_validate(_draft(id="CT-1215-1", tests=[_test(id="T1")]))
+    with pytest.raises(Exception):
+        live.LiveRound.model_validate(_draft(est_minutes=0))
+    with pytest.raises(Exception):
+        live.LiveRound.model_validate(_draft(surprise="extra key"))
+
+
+@pytest.mark.parametrize("kw,ok", [
+    ({"verdict": "pass"}, True),
+    ({"verdict": "fail"}, False),                                  # fail needs what was seen
+    ({"verdict": "fail", "observed": "1x"}, True),
+    ({"verdict": "void"}, False),
+    ({"verdict": "skip"}, False),                                  # skip needs a one-word reason
+    ({"verdict": "skip", "reason": "two words"}, False),
+    ({"verdict": "skip", "reason": "no-gpu"}, True),
+    ({"verdict": "checked"}, False),                               # a test takes pass/fail/void/skip
+    ({"test": "pre:0", "verdict": "checked"}, True),
+    ({"test": "pre:0", "verdict": "pass"}, False),
+])
+def test_verdict_rules(kw, ok):
+    d = dict({"round": "CT-1215-1", "test": "CT-1215-1-T1"}, **kw)
+    if ok:
+        live.Verdict.model_validate(d)
+    else:
+        with pytest.raises(Exception):
+            live.Verdict.model_validate(d)
+
+
+# --- writing a round ------------------------------------------------------------------------------
+
+def test_new_allocates_prefixes_records_the_commit_and_freezes(proj):
+    p1 = live.new_round(str(proj), _draft(), "orchestrator", today="2026-12-15")
+    p2 = live.new_round(str(proj), _draft(), "orchestrator", today="2026-12-15")
+    assert p1.endswith(os.path.join("reports", "live", "2026-12-15_CT-1215-1", "round.json"))
+    assert "CT-1215-2" in p2
+    r = json.loads(Path(p1).read_text())
+    assert r["tests"][0]["id"] == "CT-1215-1-T1" and r["author"] == "orchestrator"
+    head = subprocess.run(["git", "-C", str(proj), "rev-parse", "HEAD"], capture_output=True,
+                          text=True).stdout.strip()
+    assert r["serving_commit"] and head.startswith(r["serving_commit"])
+    assert live.new_round(str(proj), _draft(), "x", today="2026-12-16").find("CT-1216-1") > 0
+    with pytest.raises(ValueError, match="leave `id` empty"):
+        live.new_round(str(proj), _draft(id="CT-1215-1"), "x", today="2026-12-15")
+    assert json.loads(Path(p1).read_text()) == r                   # never overwritten
+
+
+def test_allocation_skips_a_taken_directory(proj):
+    (proj / "reports" / "live" / "2026-12-15_CT-1215-1").mkdir(parents=True)  # a racing author
+    p = live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    assert "CT-1215-2" in p
+
+
+def test_an_invalid_draft_leaves_nothing_behind(proj):
+    with pytest.raises(Exception):
+        live.new_round(str(proj), _draft(tests=[_test(fail_when="")]), "a", today="2026-12-15")
+    with pytest.raises(Exception):                                 # fails AFTER allocation
+        live.new_round(str(proj), _draft(tests=[_test(id="X1")]), "a", today="2026-12-15")
+    lr = proj / "reports" / "live"
+    assert not lr.exists() or not list(lr.iterdir())
+
+
+def test_live_authors_and_parent(proj):
+    _cfg(proj, live_authors=["orchestrator", "@review"])
+    with pytest.raises(PermissionError, match="may not author"):
+        live.new_round(str(proj), _draft(), "mallory", today="2026-12-15")
+    live.new_round(str(proj), _draft(), "review", today="2026-12-15")      # @ is optional
+    with pytest.raises(ValueError, match="does not exist"):
+        live.new_round(str(proj), _draft(parent="CT-1215-9"), "orchestrator", today="2026-12-15")
+
+
+def test_prewrite_is_fail_closed(proj, tmp_path):
+    script = tmp_path / "scan.py"
+    script.write_text("import json,sys\nd=json.load(open(sys.argv[1]))\n"
+                      "sys.exit(3 if 'LEAK' in json.dumps(d) else 0)\n")
+    _cfg(proj, live_prewrite=[sys.executable, str(script)])
+    live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    with pytest.raises(PermissionError, match="refused"):
+        live.new_round(str(proj), _draft(title="LEAK"), "a", today="2026-12-15")
+    _cfg(proj, live_prewrite="/no/such/command")
+    with pytest.raises(PermissionError, match="could not run"):
+        live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    assert len(list((proj / "reports" / "live").iterdir())) == 1
+
+
+# --- verdicts, snapshot, staleness ---------------------------------------------------------------
+
+def test_verdicts_append_with_server_side_identity_and_serving_state(proj):
+    _cfg(proj, live_app_paths=["app"])
+    live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    v = live.Verdict(round="CT-1215-1", test="CT-1215-1-T1", verdict="pass", by="mallory",
+                     at="2000-01-01")
+    rec = live.append_verdict(str(proj), v)
+    assert rec["by"] != "mallory" and not rec["at"].startswith("2000")
+    assert rec["serving_commit"] and rec["serving_dirty"] is False
+    (proj / "app" / "x.py").write_text("changed\n")
+    rec2 = live.append_verdict(str(proj), live.Verdict(round="CT-1215-1", test="CT-1215-1-T1",
+                                                       verdict="fail", observed="1x"))
+    assert rec2["serving_dirty"] is True
+    with pytest.raises(LookupError):
+        live.append_verdict(str(proj), live.Verdict(round="CT-1215-1", test="CT-1215-1-T9",
+                                                    verdict="pass"))
+    with pytest.raises(LookupError):
+        live.append_verdict(str(proj), live.Verdict(round="CT-1215-1", test="pre:5",
+                                                    verdict="checked"))
+    snap = live.snapshot(str(proj))
+    r = snap["rounds"][0]
+    assert r["latest"]["CT-1215-1-T1"]["verdict"] == "fail" and r["state"] == "done"
+    assert len(r["verdicts"]) == 2 and snap["now_dirty"] is True
+
+
+def test_a_child_round_makes_unmarked_tests_stale_and_the_server_refuses_them(proj):
+    live.new_round(str(proj), _draft(tests=[_test(), _test(id="T2")]), "a", today="2026-12-15")
+    live.append_verdict(str(proj), live.Verdict(round="CT-1215-1", test="CT-1215-1-T1",
+                                                verdict="pass"))
+    live.new_round(str(proj), _draft(parent="CT-1215-1"), "a", today="2026-12-15")
+    r = {x["round"]["id"]: x for x in live.snapshot(str(proj))["rounds"]}["CT-1215-1"]
+    assert r["superseded_by"] == ["CT-1215-2"] and r["stale"] == ["CT-1215-1-T2"]
+    assert r["counts"]["pass"] == 1 and r["counts"]["stale"] == 1 and r["state"] == "done"
+    with pytest.raises(live.StaleTest):
+        live.append_verdict(str(proj), live.Verdict(round="CT-1215-1", test="CT-1215-1-T2",
+                                                    verdict="pass"))
+    # a test already marked may still be corrected, and preconditions stay markable
+    live.append_verdict(str(proj), live.Verdict(round="CT-1215-1", test="CT-1215-1-T1",
+                                                verdict="fail", observed="wrong after all"))
+    live.append_verdict(str(proj), live.Verdict(round="CT-1215-1", test="pre:0", verdict="checked"))
+
+
+def test_freshness_command_marks_stale_and_a_broken_one_marks_nothing(proj, tmp_path):
+    live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    script = tmp_path / "fresh.py"
+    script.write_text("import json,sys\nd=json.load(open(sys.argv[1]))\n"
+                      "print(d['tests'][0]['id'])\n")
+    _cfg(proj, live_freshness=[sys.executable, str(script)])
+    assert live.snapshot(str(proj))["rounds"][0]["state"] == "stale"
+    _cfg(proj, live_freshness="/no/such/command")
+    assert live.snapshot(str(proj))["rounds"][0]["state"] == "open"
+
+
+def test_a_broken_round_file_is_an_error_line_not_a_crash(proj):
+    live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    d = proj / "reports" / "live" / "2026-12-16_CT-1216-1"
+    d.mkdir()
+    (d / "round.json").write_text("{not json")
+    snap = live.snapshot(str(proj))
+    assert len(snap["rounds"]) == 1 and snap["errors"][0]["dir"] == "2026-12-16_CT-1216-1"
+
+
+def test_status_cli_prints_the_git_add_line(proj, capsys):
+    live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    live.append_verdict(str(proj), live.Verdict(round="CT-1215-1", test="CT-1215-1-T1",
+                                                verdict="fail", observed="showed 1x"))
+    assert live.main(["--root", str(proj), "status", "CT-1215-1"]) == 0
+    out = capsys.readouterr().out
+    assert "FAIL" in out and "showed 1x" in out
+    assert "git add reports/live/2026-12-15_CT-1215-1/verdicts.jsonl" in out
+
+
+# --- the server's one write route ----------------------------------------------------------------
+
+TOKEN = "t0k3n-for-tests"
+
+
+@pytest.fixture()
+def srv(proj, tmp_path):
+    live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), None)
+    port = httpd.server_address[1]
+    httpd.RequestHandlerClass = server.make_handler(
+        str(proj), server.SnapshotCache(str(tmp_path / "no-snapshot.json")), port, "en", TOKEN)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    yield port, proj
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def _post(port, body, token=TOKEN, host=None, origin=None, ctype="application/json", path=None):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    h = {"Host": host or "127.0.0.1:%d" % port, "Content-Type": ctype}
+    if token is not None:
+        h["X-Keel-Token"] = token
+    if origin:
+        h["Origin"] = origin
+    data = body if isinstance(body, bytes) else json.dumps(body).encode()
+    c.request("POST", path or "/api/live/verdict", body=data, headers=h)
+    r = c.getresponse()
+    return r.status, r.read()
+
+
+V = {"round": "CT-1215-1", "test": "CT-1215-1-T1", "verdict": "pass"}
+
+
+def test_server_post_guards(srv):
+    port, proj = srv
+    assert _post(port, V, token=None)[0] == 403
+    assert _post(port, V, token="wrong")[0] == 403
+    assert _post(port, V, host="evil.example")[0] == 403
+    assert _post(port, V, origin="http://evil.example")[0] == 403
+    assert _post(port, V, origin="null")[0] == 403
+    assert _post(port, V, ctype="text/plain")[0] == 415
+    assert _post(port, {"comment": "x" * 20000, **V})[0] == 413
+    assert _post(port, b"")[0] == 413
+    assert _post(port, V, path="/api/board")[0] == 405
+    assert _post(port, {**V, "verdict": "fail"})[0] == 400
+    assert _post(port, {**V, "test": "CT-1215-1-T9"})[0] == 404
+    assert _post(port, {**V, "round": "CT-1215-9"})[0] == 404
+    assert not (proj / "reports" / "live" / "2026-12-15_CT-1215-1" / "verdicts.jsonl").exists()
+    st, body = _post(port, V, origin="http://127.0.0.1:%d" % port)
+    assert st == 200 and json.loads(body)["ok"]
+    assert _post(port, V, host="localhost:9000")[0] == 200          # an editor's port forward
+
+
+def test_server_refuses_a_stale_test_with_409(srv):
+    port, proj = srv
+    live.new_round(str(proj), _draft(parent="CT-1215-1"), "a", today="2026-12-15")
+    assert _post(port, V)[0] == 409
+
+
+def test_page_and_live_api_work_without_a_board_snapshot(srv):
+    port, _ = srv
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    c.request("GET", "/", headers={"Host": "127.0.0.1:%d" % port})
+    html = c.getresponse().read()
+    assert TOKEN.encode() in html and b"__KEEL_TOKEN__" not in html
+    c.request("GET", "/api/live", headers={"Host": "127.0.0.1:%d" % port})
+    r = c.getresponse()
+    assert r.status == 200 and json.loads(r.read())["rounds"][0]["round"]["id"] == "CT-1215-1"
+
+
+def test_reserved_port_is_refused(tmp_path, capsys):
+    assert server.serve(str(tmp_path), 8035, str(tmp_path / "s.json"), "en", reserved=[8035]) == 1
+    assert "reserved_ports" in capsys.readouterr().out

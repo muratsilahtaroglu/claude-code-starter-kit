@@ -10,7 +10,8 @@
 Options: --root DIR (another Keel project, read-only) · --snapshot FILE · --port N ·
 --git-days N (0 = no git log).
 Config (optional): .claude/keel-board.json — {"lang": "tr"|"en", "port": 8765, "git_days": 30,
-"proposals_per_board": 10, "status_map": {"<token>": "<status>"}}.
+"proposals_per_board": 10, "status_map": {"<token>": "<status>"}, "reserved_ports": [8035]}
+— plus the live-round keys documented in live.py.
 
 REFRESHED ON DEMAND, NOT LIVE. The snapshot is rebuilt only when `/keel-board` runs (the
 orchestrator, or a solo session) — no hook, no background rebuild; the page shows when it was
@@ -104,7 +105,7 @@ def main(argv=None) -> int:
         return 0
     import server
     return server.serve(root, a.port or int(cfg.get("port") or 8765), snapshot,
-                        str(cfg.get("lang") or "en"))
+                        str(cfg.get("lang") or "en"), cfg.get("reserved_ports") or ())
 
 
 if __name__ == "__main__":

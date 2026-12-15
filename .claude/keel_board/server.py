@@ -1,9 +1,12 @@
-"""Local, READ-ONLY web viewer for the work board — stdlib `http.server`, 127.0.0.1 only.
+"""Local web viewer for the work board — stdlib `http.server`, 127.0.0.1 only.
 
-Routes (GET only):
-  /             the single-page viewer (static/index.html)
-  /api/board    the LAST snapshot (.keel/board.json) — written only when /keel-board runs
-  /api/file     ?path=<repo-relative .md> — the text of one report, for the detail panel
+Routes:
+  GET  /                  the single-page viewer (static/index.html)
+  GET  /api/board         the LAST snapshot (.keel/board.json) — written only when /keel-board runs
+  GET  /api/file          ?path=<repo-relative .md> — the text of one report, for the detail panel
+  GET  /api/live          live rounds (reports/live/*/round.json + verdicts.jsonl), derived state
+  POST /api/live/verdict  the ONE write route: the owner's mark on one live test, appended to that
+                          round's verdicts.jsonl (live.py). Nothing else is ever written.
 
 Security, because a local server is still a server:
   - binds 127.0.0.1; a request whose Host header is not localhost/127.0.0.1 is refused (DNS
@@ -11,7 +14,10 @@ Security, because a local server is still a server:
   - /api/file serves ONLY `.md` files whose REAL path is inside the repo, never through a
     symlink, never a dotfile/dot-directory (`.env`, `.git`, `.claude`), never a name matching a
     secret pattern; everything else is 404 — no listing, no other extension;
-  - no write route exists (Step 1 is read-only; rules §10.42 keeps one writer per shared file).
+  - the one write route needs a per-start random token embedded in the page (another local
+    page cannot forge it), a loopback Host AND Origin, JSON under 16 KB, and a body the Verdict
+    model accepts; it appends to an EXISTING round only, and never commits (rules §10.42: the
+    owner writes the verdicts file through this page, the orchestrator commits it at sync).
 """
 
 from __future__ import annotations
@@ -19,6 +25,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -35,6 +42,7 @@ SECRET_NAME = re.compile(r"(?i)(?:^|[._-])(?:secrets?|credentials?|passwords?|pa
                          r"(?:[._-](?:local|prod|production|dev|staging|test|old|bak|backup|\d+))?$"
                          r"|\.(?:key|pem|p12)$")
 MAX_FILE = 2_000_000
+MAX_POST = 16_384
 
 
 def safe_md_path(root: str, rel: str):
@@ -80,7 +88,7 @@ class SnapshotCache:
             return self.payload
 
 
-def make_handler(root: str, cache: SnapshotCache, port: int, lang: str):
+def make_handler(root: str, cache: SnapshotCache, port: int, lang: str, token: str = ""):
     # DNS-rebinding guard: the NAME must be loopback. The port is not checked — an editor's port
     # forward (VS Code Remote, `ssh -L 9000:127.0.0.1:8765`) arrives as localhost:<its own port>.
     host_ok = re.compile(r"(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?", re.I | re.A)
@@ -112,7 +120,8 @@ def make_handler(root: str, cache: SnapshotCache, port: int, lang: str):
             q = parse_qs(url.query)
             if url.path == "/":
                 with open(index_path, "rb") as fh:
-                    html = fh.read().replace(b"__KEEL_LANG__", lang.encode()[:5])
+                    html = fh.read().replace(b"__KEEL_LANG__", lang.encode()[:5]) \
+                        .replace(b"__KEEL_TOKEN__", token.encode())
                 return self._send(200, html, "text/html; charset=utf-8")
             if url.path == "/api/board":
                 try:
@@ -120,6 +129,14 @@ def make_handler(root: str, cache: SnapshotCache, port: int, lang: str):
                 except Exception as exc:  # noqa: BLE001 — surface the error to the page
                     msg = json.dumps({"error": "%s: %s" % (type(exc).__name__, exc)})
                     return self._send(500, msg.encode(), "application/json")
+                return self._send(200, body, "application/json; charset=utf-8")
+            if url.path == "/api/live":
+                try:
+                    import live
+                    body = json.dumps(live.snapshot(root), ensure_ascii=False).encode()
+                except Exception as exc:  # noqa: BLE001
+                    body = json.dumps({"error": "%s: %s" % (type(exc).__name__, exc)}).encode()
+                    return self._send(500, body, "application/json")
                 return self._send(200, body, "application/json; charset=utf-8")
             if url.path == "/api/file":
                 full = safe_md_path(root, (q.get("path") or [""])[0])
@@ -130,28 +147,70 @@ def make_handler(root: str, cache: SnapshotCache, port: int, lang: str):
                 return self._send(200, data, "text/plain; charset=utf-8")
             return self._send(404, b"not found", "text/plain; charset=utf-8")
 
+        def _json(self, code: int, obj):
+            return self._send(code, json.dumps(obj, ensure_ascii=False).encode(),
+                              "application/json; charset=utf-8")
+
         def do_POST(self):  # noqa: N802
+            if urlparse(self.path).path != "/api/live/verdict" or not token:
+                return self._send(405, b"read-only", "text/plain; charset=utf-8")
+            origin = self.headers.get("Origin", "")
+            if not host_ok.fullmatch(self.headers.get("Host", "")) or (
+                    origin and not re.fullmatch(r"https?://" + host_ok.pattern, origin, re.I | re.A)):
+                return self._json(403, {"error": "forbidden host/origin"})
+            if not secrets.compare_digest(self.headers.get("X-Keel-Token", ""), token):
+                return self._json(403, {"error": "bad token — reload the page"})
+            if "application/json" not in self.headers.get("Content-Type", ""):
+                return self._json(415, {"error": "json only"})
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                n = -1
+            if not 0 < n <= MAX_POST:
+                return self._json(413, {"error": "body too large or empty"})
+            import live
+            try:
+                v = live.Verdict.model_validate_json(self.rfile.read(n))
+                rec = live.append_verdict(root, v)
+            except LookupError as exc:
+                return self._json(404, {"error": str(exc)})
+            except live.StaleTest as exc:
+                return self._json(409, {"error": str(exc)})
+            except Exception as exc:  # noqa: BLE001 — a validation message is for the owner
+                msg = str(exc)
+                if hasattr(exc, "errors"):
+                    msg = "; ".join(e.get("msg", "") for e in exc.errors())
+                return self._json(400, {"error": msg[:500]})
+            return self._json(200, {"ok": True, "verdict": rec})
+
+        def do_PUT(self):  # noqa: N802
             self._send(405, b"read-only", "text/plain; charset=utf-8")
 
-        do_PUT = do_DELETE = do_PATCH = do_POST  # noqa: N815
+        do_DELETE = do_PATCH = do_PUT  # noqa: N815
 
     return Handler
 
 
-def serve(root: str, port: int, snapshot: str, lang: str):
+def serve(root: str, port: int, snapshot: str, lang: str, reserved=()):
+    if port in set(reserved or ()):
+        print("[keel] port %d is in reserved_ports (.claude/keel-board.json) — pick another: --port N"
+              % port)
+        return 1
     cache = SnapshotCache(snapshot)
     try:
         cache.get()
     except FileNotFoundError as exc:
-        print("[keel] %s" % exc)
-        return 1
+        # The live-rounds tab works without a board snapshot; the board tabs say what is missing.
+        print("[keel] %s — live rounds still served" % exc)
+    token = secrets.token_urlsafe(24)
     try:
-        httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(root, cache, port, lang))
+        httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(root, cache, port, lang, token))
     except OSError as exc:
         print("[keel] cannot listen on 127.0.0.1:%d (%s) — pick another: --port N, or "
               "\"port\" in .claude/keel-board.json" % (port, exc.strerror or exc))
         return 1
-    print("[keel] work board: http://127.0.0.1:%d  (read-only snapshot; Ctrl-C to stop)" % port)
+    print("[keel] work board: http://127.0.0.1:%d  (read-only board; live-round marks are the "
+          "only write; Ctrl-C to stop)" % port)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

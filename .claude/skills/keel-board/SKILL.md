@@ -1,6 +1,6 @@
 ---
 name: keel-board
-description: Refresh and show the HUMAN work board — current product version/phase, every item with who assigned it (recorded vs inferred), who did which part (spec · implementation · review · comprehension), and unplanned work (agents' own proposals, discovered items, review findings). Folds TASKS · PLAN · the reports/team index · specs · status files · boards into one snapshot (.keel/board.json) and serves a local read-only page. Run on demand by the orchestrator or a solo session; nothing refreshes it in the background.
+description: Refresh and show the HUMAN work board — current product version/phase, every item with who assigned it (recorded vs inferred), who did which part (spec · implementation · review · comprehension), and unplanned work (agents' own proposals, discovered items, review findings). Folds TASKS · PLAN · the reports/team index · specs · status files · boards into one snapshot (.keel/board.json) and serves a local page — read-only except the owner's live-round marks (/keel-live-round). Run on demand by the orchestrator or a solo session; nothing refreshes it in the background.
 ---
 
 # /keel-board — the board a human can read
@@ -18,7 +18,9 @@ work block.
 **Who runs it:** the orchestrator, the owner's main session, or a solo session. A worker does not
 run it: the board reads every lane, which is the orchestrator's view (rules §10.42). It is still
 READ-ONLY. It writes `.keel/board.json` (git-ignored, machine-local) and nothing else, and it never
-edits TASKS, PLAN, the index, specs or boards.
+edits TASKS, PLAN, the index, specs or boards. The page's ONE write is the owner's live-round mark:
+the server appends it to `reports/live/<round>/verdicts.jsonl` (token-guarded, same-origin, model-
+validated) and never commits it — see `/keel-live-round`.
 
 ## Steps
 1. **Refresh the snapshot:**
@@ -42,8 +44,9 @@ edits TASKS, PLAN, the index, specs or boards.
    for a lane's own spec, ask the lane through its board. "Open in the index but not on TASKS" →
    the index line's status is probably stale; flip it at the next `/keel-continue` SYNC.
 4. **Offer the page:** `make board` serves the snapshot at `http://127.0.0.1:8765` (port from
-   `.claude/keel-board.json`). It is read-only, bound to 127.0.0.1, and serves only `.md` files
-   inside the repo. It runs in the foreground, so the owner starts it in their own terminal; or
+   `.claude/keel-board.json`; a round links as `/#CT-MMDD-n`). It is bound to 127.0.0.1, serves
+   only `.md` files inside the repo, and accepts one POST (a live-round verdict). Without a
+   snapshot it still serves the Live rounds tab. It runs in the foreground, so the owner starts it in their own terminal; or
    you start it in the background and give them the URL.
 
 ## What the page shows
@@ -58,11 +61,13 @@ edits TASKS, PLAN, the index, specs or boards.
   no phase.
 - **People:** each person's active, delivered and closed counts, their contribution roles, and
   their current status line.
+- **Live rounds:** the owner's hands-on rounds (`/keel-live-round`) — open first, marked here.
 - **Data health:** the share of assigners that are recorded, inferred or unknown, unreadable index
   lines, live statuses that have gone stale, and every parse warning.
 
 ## Config (optional) — `.claude/keel-board.json` (project-owned, like `.claude/keel-caps`)
-`{"lang": "tr", "port": 8765, "git_days": 30, "proposals_per_board": 10, "status_map": {"<token>": "working"}}`.
+`{"lang": "tr", "port": 8765, "git_days": 30, "proposals_per_board": 10, "status_map": {"<token>": "working"}, "reserved_ports": []}`
+(+ the `live_*` keys, `/keel-live-round`). `reserved_ports` are ports the server refuses to bind.
 `status_map` teaches the importer a project's own status word. Unknown words are listed under Data
 health and are never guessed.
 

@@ -204,7 +204,7 @@ with one reason line). State chain and index format: `reports/team/README.md`.
 TASKS and PLAN are written for agents. On a team, one item's state also lives in the lane's board,
 the reports/team index, the spec, the solution note and the lane's status file, and a closed item
 leaves TASKS. `/keel-board` folds all of them into one snapshot (`.keel/board.json`, schema
-`.claude/keel_board/models.py`) and serves a local read-only page (`make board`). The page shows:
+`.claude/keel_board/models.py`) and serves a local page (`make board`). The page shows:
 - the product version and its phases
 - every item, with who ASSIGNED it and who did which part (spec · implementation · review ·
   comprehension)
@@ -214,6 +214,12 @@ It is refreshed ON DEMAND (the skill), never by a hook, so it costs nothing per 
 writes a memory file. A value it can only guess is badged `inferred`. The one line that makes the
 assigner a recorded fact is the spec header's `**Assigned by:** <owner|orchestrator|@lane> · <date> ·
 origin: <…>` line, which the orchestrator's ASSIGN step writes (`/keel-continue`).
+
+**Live rounds** (`/keel-live-round`) are the page's one write. The owner's hands-on test round is a
+validated `reports/live/<date>_CT-MMDD-n/round.json`, written once by its author. The owner marks it
+on the board's Live rounds tab. The server appends each mark to the round's `verdicts.jsonl` and
+never commits. The orchestrator flips items from those verdicts and commits the file at sync. Each
+file has exactly one writer, so the split of §10.42 holds by construction.
 
 ## `PLAN.md` — where the whole journey stands
 
