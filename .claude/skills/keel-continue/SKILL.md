@@ -89,7 +89,9 @@ The verdicts differ, because the orchestrator takes no work items of its own (§
    test-check` WITH THE GATE'S SELECTION (no `SEL`, or the SEL the gate ran — a receipt matches only
    the identical selection, so a narrowed SEL never reuses the gate's run) → REUSE = read that log,
    RUN = run it once (the gate still runs it fresh; on a team repo the gate runs `make test FROZEN=1`,
-   or other sessions' edits mid-run spoil its receipt); keep the
+   or other sessions' edits mid-run spoil its receipt — and a full-suite run goes
+   `run_in_background`: past the 10-min tool cap a foreground run is moved there anyway, and a
+   poll loop waiting on it is blocked; its completion notification wakes you); keep the
    owner's list to what only a human can do — and **SLICE that list before handing it over:** group
    the items that close on the SAME observation (one question, one screen, one restart serves all
    of them), write each item's OBSERVATION line (what the owner should SEE, not PASS/FAIL), and check
