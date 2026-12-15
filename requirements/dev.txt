@@ -6,6 +6,10 @@
 # pytest is UNCOMMENTED because the kit ships a test suite that needs it
 # (tests/unit/test_keel_hooks.py). Refresh dev.lock before `make setup-dev`.
 pytest==8.3.4
+# pytest-xdist: parallel runs (`make test PYTEST="<venv>/bin/python -m pytest -n auto"` — tests/README.md).
+# 3.6.1 = the newest that still runs on Python 3.8 (3.8.0 needs 3.9, 3.9.0 needs 3.10); pulls execnet.
+# Field: the receipt tool's own tests 301 s -> 23 s, a 1165 s product suite -> 198 s.
+pytest-xdist==3.6.1
 # ruff==<exact.version>
 # pip-audit==<exact.version>
 # pip-tools==<exact.version>

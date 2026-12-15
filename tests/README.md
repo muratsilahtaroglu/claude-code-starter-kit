@@ -43,7 +43,8 @@ is added. Months later, "why did we even write this test?" must have an answer.
   default `make test` skips them while that tooling — plus Makefile, `.gitignore`, test config and
   the env — is byte-identical to their last green run, and says so; any change brings them back
   (`/keel-update` always does). `make test KIT=1` forces them: the phase gate runs it.
-- **Parallel runs are supported — put `-n` in PYTEST, not in SEL.** With pytest-xdist installed,
+- **Parallel runs are supported — put `-n` in PYTEST, not in SEL.** With pytest-xdist (in
+  `requirements/dev.txt`),
   `make test PYTEST="<venv>/bin/python -m pytest -n auto"`: the read set merges every worker's
   reads, so receipts stay reusable (`make test-check` with the SAME PYTEST). In SEL, `-n` would
   make the selection explicit and switch the kit-test skip off. Field: the receipt tool's own tests
