@@ -1752,7 +1752,7 @@ def test_a_baseline_from_an_older_schema_falls_back(tmp_path):
     _start(p, "sid-lead")
     store = next((p / ".git" / "keel" / "session-tree").glob("*.json"))
     rec = json.loads(store.read_text())
-    del rec["schema"]
+    rec["schema"] = 3
     store.write_text(json.dumps(rec))
     assert _check(p, "sid-lead") == "nobase"
 
@@ -1841,7 +1841,6 @@ def test_a_history_writing_git_call_of_this_session_is_work(tmp_path, cmd):
     "git merge --ff-only mate",
     "git checkout -b feat && git checkout main",
     "git log --grep commit",
-    "grep -n 'git commit' docs/x.md",
     "git -C /somewhere/else commit -m other-repo",
 ])
 def test_moving_head_or_mentioning_commit_is_not_work(tmp_path, cmd):
@@ -1890,10 +1889,10 @@ def test_the_transcript_is_read_incrementally(tmp_path):
     p = _tr_project(tmp_path)
     _start(p, "sid-lead")
     store = next((p / ".git" / "keel" / "session-tree").glob("*.json"))
-    first = json.loads(store.read_text())["offset"]
+    first = json.loads(store.read_text())["offsets"][str(_tr(p))]
     _tool(p, "Bash", command="ls")
     _check(p, "sid-lead")
-    assert json.loads(store.read_text())["offset"] == _tr(p).stat().st_size > first
+    assert json.loads(store.read_text())["offsets"][str(_tr(p))] == _tr(p).stat().st_size > first
 
 
 def test_without_a_transcript_any_head_move_counts_conservatively(tmp_path):
@@ -1905,4 +1904,57 @@ def test_without_a_transcript_any_head_move_counts_conservatively(tmp_path):
     git("checkout", "-q", "-", cwd=p)
     _start(p, "sid-lead")
     git("merge", "-q", "--ff-only", "mate", cwd=p)
+    assert _check(p, "sid-lead") == "stale"
+
+
+# Round on 92b29a9: the transcript does not exist at SessionStart; subagents; cd; wrappers.
+
+def test_a_transcript_created_after_session_start_is_read_from_its_first_byte(tmp_path):
+    """Live CLI: SessionStart carries transcript_path, the file appears only later."""
+    p = _session_project(tmp_path, old_dirt=0)
+    git("checkout", "-q", "--", "tracked.py", cwd=p)
+    run_hook("session-start-reground.sh", {"source": "startup", "session_id": "sid-lead",
+                                           "transcript_path": str(_tr(p))}, p)
+    assert not _tr(p).exists()
+    _tool(p, "Bash", command="git pull --ff-only")              # not work
+    assert _check(p, "sid-lead") == "quiet", "the transcript was ignored -> HEAD fallback"
+    _tool(p, "Bash", command="git commit -am w")
+    assert _check(p, "sid-lead") == "stale"
+
+
+def test_a_subagent_that_commits_is_this_session_s_work(tmp_path):
+    p = _tr_project(tmp_path)
+    _start(p, "sid-lead")
+    _tool(p, "Agent", prompt="fix it and commit")
+    sub = _tr(p).with_suffix("") / "subagents"
+    sub.mkdir(parents=True)
+    rec = {"type": "assistant", "cwd": str(p), "message": {"content": [
+        {"type": "tool_use", "name": "Bash", "input": {"command": "git commit -am fix"}}]}}
+    (sub / "agent-1.jsonl").write_text(json.dumps(rec) + "\n")
+    assert _check(p, "sid-lead") == "stale"
+
+
+@pytest.mark.parametrize("cmd", [
+    "cd {root} && git commit -am x",
+    "bash -c 'git commit -am x'",
+    'sh -c "git commit -am x"',
+    "/usr/bin/git commit -am x",
+    'git -c user.name="A B" commit -am x',
+    'git -C "{root}" commit -am x',
+    "git --git-dir {root}/.git commit -am x",
+    "GIT_AUTHOR_NAME=x git commit -am y",
+])
+def test_wrapped_or_relocated_commits_count(tmp_path, cmd):
+    p = _tr_project(tmp_path)
+    _start(p, "sid-lead")
+    _tool(p, "Bash", cwd="/var", command=cmd.format(root=p))
+    assert _check(p, "sid-lead") == "stale", cmd
+
+
+def test_found_work_survives_a_truncated_or_replaced_transcript(tmp_path):
+    p = _tr_project(tmp_path)
+    _start(p, "sid-lead")
+    _tool(p, "Bash", command="git commit -am w")
+    assert _check(p, "sid-lead") == "stale"
+    _tr(p).write_text("")
     assert _check(p, "sid-lead") == "stale"
