@@ -67,7 +67,8 @@ validated) and never commits it — see `/keel-live-round`.
 
 ## Config (optional) — `.claude/keel-board.json` (project-owned, like `.claude/keel-caps`)
 `{"lang": "tr", "port": 8765, "git_days": 30, "proposals_per_board": 10, "status_map": {"<token>": "working"}, "reserved_ports": []}`
-(+ the `live_*` keys, `/keel-live-round`). `reserved_ports` are ports the server refuses to bind.
+(+ `live_profile` — the project's own live-round scenario — and the other `live_*` keys,
+`/keel-live-round`). `reserved_ports` are ports the server refuses to bind.
 `status_map` teaches the importer a project's own status word. Unknown words are listed under Data
 health and are never guessed.
 

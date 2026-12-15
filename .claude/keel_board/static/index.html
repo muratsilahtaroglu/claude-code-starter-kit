@@ -178,20 +178,20 @@ let lang = (() => { try { return localStorage.getItem("kb-lang") || null; } catc
   || (T[LANG0] ? LANG0 : "en");
 const TOKEN = "__KEEL_TOKEN__";
 const TL = {
-  en: { tab: "Live rounds", open: "Open", done: "Completed", none: "No live rounds yet — a reviewing session writes one with /keel-live-round.",
+  en: { tab: "Live rounds", open: "Open", done: "Completed", none: "No live rounds yet — the session preparing your live steps writes one with /keel-live-round.",
     search: "Search item id, round or title…", back: "← all rounds", est: "min", rerunOf: "re-run of", supersededBy: "re-run in",
     serving: "serving", nowServing: "server now at", codeDiff: "The code under test differs from the one this round was written for",
-    dirty: "the app paths have uncommitted changes", dirtyOnly: "The app paths have uncommitted changes — what you test may not be the committed code", pre: "Before you start", chat: "chat name", why: "Why",
+    dirty: "the app paths have uncommitted changes", dirtyOnly: "The app paths have uncommitted changes — what you test may not be the committed code", pre: "Before you start", chat: "context", why: "Why", copyType: "type", inputRef: "input (by reference)", fills: "you fill in here", noRehearsal: "no rehearsal", testResult: "The test as a whole",
     copy: "copy", copied: "copied", pass: "PASSED", fail: "FAILED", void: "DOESN'T COUNT", skip: "skip",
     observed: "What I saw on screen (required for FAILED / DOESN'T COUNT)", comment: "Comment (optional)", reason: "skip: one word",
     saved: "✓ saved", stale: "STALE — this test was re-run or its item re-delivered; do not run it as live",
     notProduced: "could not be produced in rehearsal — NOT an expected PASS", history: "history",
     servedOther: "marked while the server ran", tests: "tests", errors: "Unreadable rounds", marked: "marked",
     st: { open: "open", done: "done", stale: "stale" } },
-  tr: { tab: "Canlı turlar", open: "Açık", done: "Tamamlanan", none: "Henüz canlı tur yok — review eden oturum /keel-live-round ile yazar.",
+  tr: { tab: "Canlı turlar", open: "Açık", done: "Tamamlanan", none: "Henüz canlı tur yok — canlı adımlarınızı hazırlayan oturum /keel-live-round ile yazar.",
     search: "Madde kimliği, tur veya başlık ara…", back: "← tüm turlar", est: "dk", rerunOf: "tekrarı:", supersededBy: "tekrarı yapıldı:",
     serving: "sunucu", nowServing: "sunucu şu an", codeDiff: "Test edilen kod, bu turun yazıldığı koddan farklı",
-    dirty: "uygulama yollarında commit edilmemiş değişiklik var", dirtyOnly: "Uygulama yollarında commit edilmemiş değişiklik var — test ettiğiniz, commit edilmiş kod olmayabilir", pre: "Başlamadan önce", chat: "sohbet adı", why: "Neden",
+    dirty: "uygulama yollarında commit edilmemiş değişiklik var", dirtyOnly: "Uygulama yollarında commit edilmemiş değişiklik var — test ettiğiniz, commit edilmiş kod olmayabilir", pre: "Başlamadan önce", chat: "bağlam", why: "Neden", copyType: "yaz", inputRef: "girdi (referans)", fills: "burayı siz doldurun", noRehearsal: "prova yok", testResult: "Testin bütünü",
     copy: "kopyala", copied: "kopyalandı", pass: "GEÇTİ", fail: "KALDI", void: "SAYILMAZ", skip: "atla",
     observed: "Ekranda gördüğüm (KALDI / SAYILMAZ için zorunlu)", comment: "Yorum (isteğe bağlı)", reason: "atla: tek kelime neden",
     saved: "✓ kayıtlı", stale: "BAYAT — bu test yeniden koşuldu ya da maddesi yeniden teslim edildi; canlı diye koşmayın",
@@ -475,17 +475,24 @@ function testCard(r, t) {
   const hist = r.verdicts.filter(x => x.test === t.id);
   const copyBtn = txt => `<button class="btn" data-copy="${esc(txt)}">${esc(LL().copy)}</button>`;
   const msg = lstate.msg[t.id];
+  const P = (LV && LV.profile) || {}, reh = t.rehearsal;
+  const ctx = t.context || t.chat_name, ctxLabel = P.context_label || LL().chat, copyLabel = P.copy_label || LL().copyType;
   return `<div class="card lv-test ${v && VCH[v.verdict] ? "v-" + v.verdict : ""} ${stale ? "stale" : ""}">
     <h3>${esc(t.id)} · ${esc(t.title)} ${v && VCH[v.verdict] ? `<span class="chip">${VCH[v.verdict]} ${esc(LL()[v.verdict])}</span>` : ""}</h3>
     ${stale ? `<div class="lv-banner lv-grey">${esc(LL().stale)}</div>` : ""}
-    ${t.chat_name ? `<div class="lv-type"><span class="muted" style="align-self:center">${esc(LL().chat)}:</span><code>${esc(t.chat_name)}</code>${copyBtn(t.chat_name)}</div>` : ""}
+    ${ctx ? `<div class="lv-type"><span class="muted" style="align-self:center">${esc(ctxLabel)}:</span><code>${esc(ctx)}</code>${copyBtn(ctx)}</div>` : ""}
     <div class="muted" style="font-size:13px"><b>${esc(LL().why)}:</b> ${esc(t.why)} ${t.item_refs.map(x => `<span class="chip">${esc(x)}</span>`).join(" ")}</div>
     ${t.steps.map((s, i) => `<div class="lv-step"><b>${i + 1}.</b> ${esc(s.do)}
-      ${s.type_text ? `<div class="lv-type"><code>${esc(s.type_text)}</code>${copyBtn(s.type_text)}</div>` : ""}
-      ${s.look ? `<div class="muted">👁 ${esc(s.look)}</div>` : ""}</div>`).join("")}
+      ${s.type_text ? `<div class="lv-type"><span class="muted" style="align-self:center">${esc(copyLabel)}:</span><code>${esc(s.type_text)}</code>${copyBtn(s.type_text)}</div>` : ""}
+      ${s.input_ref ? `<div class="lv-type"><span class="muted" style="align-self:center">${esc(LL().inputRef)}:</span><code>${esc(s.input_ref.id)}</code>${copyBtn(s.input_ref.id)}${s.input_ref.path ? `<span class="muted" style="align-self:center">${esc(s.input_ref.path)}</span>` : ""}</div>` : ""}
+      ${s.owner_fills ? `<div class="lv-banner lv-grey">✍ ${esc(LL().fills)}: <b>${esc(s.owner_fills)}</b></div>` : ""}
+      ${s.look ? `<div class="muted">👁 ${esc(s.look)}</div>` : ""}
+      ${s.pass_when || s.fail_when ? `<div class="lv-out"><span>✅</span><span>${esc(s.pass_when || "")}</span><span>❌</span><span>${esc(s.fail_when || "")}</span>${s.void_when ? `<span>⚪</span><span>${esc(s.void_when)}</span>` : ""}</div>` : ""}</div>`).join("")}
+    ${t.steps.some(x => x.pass_when || x.fail_when) ? `<div style="font-weight:600;font-size:13px;margin-top:8px">${esc(LL().testResult)}</div>` : ""}
     <div class="lv-out"><span>✅</span><span>${esc(t.pass_when)}</span><span>❌</span><span>${esc(t.fail_when)}</span>
       ${t.void_when ? `<span>⚪</span><span>${esc(t.void_when)}</span>` : ""}</div>
-    ${t.rehearsal.outcome === "not_produced" ? `<div class="lv-banner lv-red">${esc(LL().notProduced)}</div>` : ""}
+    ${reh && reh.outcome === "not_produced" ? `<div class="lv-banner lv-red">${esc(LL().notProduced)}</div>` : ""}
+    ${reh && reh.outcome === "not_applicable" ? `<div class="muted" style="font-size:12px">${esc(LL().noRehearsal)}: ${esc(reh.reason)}</div>` : ""}
     <div class="lv-act" data-test="${esc(t.id)}">
       <input data-d="observed" placeholder="${esc(LL().observed)}" value="${esc(d.observed)}" ${stale ? "disabled" : ""}>
       <input data-d="comment" placeholder="${esc(LL().comment)}" value="${esc(d.comment)}" ${stale ? "disabled" : ""}>

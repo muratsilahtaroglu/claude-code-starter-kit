@@ -65,14 +65,26 @@ def proj(tmp_path):
     (p / "app").mkdir(parents=True)
     (p / ".claude").mkdir()
     (p / "app" / "x.py").write_text("a\n")
+    _cfg(p)
     _git(p, "init", "-q")
     _git(p, "add", "-A")
     _git(p, "commit", "-qm", "init")
     return p
 
 
+PROFILE = {"product": "a test app — the owner types questions and reads the answer",
+           "step_kinds": [{"name": "message", "means": "type into a new chat"}],
+           "context_label": "chat name", "copy_label": "type", "rehearsal": "text",
+           "approved": "owner 2026-12-15"}
+
+
 def _cfg(p, **kw):
-    (p / ".claude" / "keel-board.json").write_text(json.dumps(kw))
+    """A project config — with a designed live_profile unless the test passes its own (or None)."""
+    cfg = {"live_profile": PROFILE}
+    cfg.update(kw)
+    if cfg["live_profile"] is None:
+        del cfg["live_profile"]
+    (p / ".claude" / "keel-board.json").write_text(json.dumps(cfg))
 
 
 # --- the model: what a good owner step is --------------------------------------------------------
@@ -554,3 +566,123 @@ def test_a_filesystem_without_hard_links_still_writes(proj, monkeypatch):
     p = live.new_round(str(proj), _draft(), "a", today="2026-12-15")
     assert json.loads(Path(p).read_text())["id"] == "CT-1215-1"
     assert sorted(x.name for x in Path(p).parent.iterdir()) == ["round.json"]
+
+
+# --- the scenario is the project's (live_profile) -------------------------------------------------
+
+def _ctx(**kw):
+    return {"profile": live.LiveProfile.model_validate(dict(PROFILE, **kw))}
+
+
+def test_new_refuses_until_the_project_designed_its_scenario(proj, capsys):
+    _cfg(proj, live_profile=None)
+    with pytest.raises(live.NoProfile, match="step 0"):
+        live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    assert live.main(["--root", str(proj), "profile"]) == 1
+    _cfg(proj, live_profile=dict(PROFILE, approved=" "))
+    with pytest.raises(live.NoProfile, match="invalid"):
+        live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    assert not (proj / "reports" / "live").exists()
+
+
+@pytest.mark.parametrize("bad", [{"rehearsal": "not_applicable"}, {"step_kinds": []},
+                                 {"rehearsal": "sometimes"}, {"approved": ""}])
+def test_a_profile_must_be_complete(bad):
+    with pytest.raises(Exception):
+        live.LiveProfile.model_validate(dict(PROFILE, **bad))
+
+
+def test_profile_preconditions_join_every_round_once(proj):
+    _cfg(proj, live_profile=dict(PROFILE, preconditions=["restart the server", "seed the data"]))
+    p = live.new_round(str(proj), _draft(preconditions=["Restart the server", "model X"]), "a",
+                       today="2026-12-15")
+    assert json.loads(Path(p).read_text())["preconditions"] == [
+        "seed the data", "Restart the server", "model X"]
+
+
+def test_a_non_chat_project_rounds_without_rehearsal_or_context(proj):
+    cli = dict(PROFILE, product="a CLI that converts files", context_label=None, copy_label="run",
+               step_kinds=[{"name": "command", "means": "run it in a terminal"}],
+               rehearsal="not_applicable", rehearsal_reason="deterministic, nothing learns from input")
+    _cfg(proj, live_profile=cli)
+    t = _test(steps=[{"do": "run", "type_text": "conv in.csv out.json", "look": "exit line"}])
+    t.pop("rehearsal")
+    p = live.new_round(str(proj), _draft(tests=[t]), "a", today="2026-12-15")
+    assert json.loads(Path(p).read_text())["tests"][0]["rehearsal"] is None
+    with pytest.raises(ValueError, match="no context_label"):
+        live.new_round(str(proj), _draft(tests=[dict(t, context="x")]), "a", today="2026-12-15")
+
+
+def test_rehearsal_mode_follows_the_profile():
+    refs = {"input_refs": [{"id": "rv3:D1c", "path": "eval/held.jsonl"}, {"id": "rv3:D2a"}],
+            "outcome": "produced"}
+    live.LiveRound.model_validate(_draft(tests=[_test(rehearsal=refs)]), context=_ctx(rehearsal="ref"))
+    with pytest.raises(Exception, match="by REFERENCE"):        # held-out text must not be tracked
+        live.LiveRound.model_validate(_draft(), context=_ctx(rehearsal="ref"))
+    with pytest.raises(Exception, match="TEXT inputs"):
+        live.LiveRound.model_validate(_draft(tests=[_test(rehearsal=refs)]), context=_ctx())
+    na = {"outcome": "not_applicable", "reason": "nothing learns"}
+    with pytest.raises(Exception, match="profile's call"):
+        live.LiveRound.model_validate(_draft(tests=[_test(rehearsal=na)]), context=_ctx())
+    t = _test()
+    t.pop("rehearsal")
+    with pytest.raises(Exception, match="rehearsal is required"):
+        live.LiveRound.model_validate(_draft(tests=[t]), context=_ctx())
+
+
+@pytest.mark.parametrize("reh", [
+    {"input_refs": [{"id": "rv3:D1c"}, {"id": " RV3:D1C "}], "outcome": "produced"},   # same ref
+    {"inputs": ["a", "b"], "input_refs": [{"id": "x"}, {"id": "y"}], "outcome": "produced"},
+    {"outcome": "not_applicable", "reason": " "},
+    {"inputs": ["a", "b"], "outcome": "not_applicable", "reason": "r"},
+])
+def test_rehearsal_shapes(reh):
+    with pytest.raises(Exception):
+        live.LiveRound.model_validate(_draft(tests=[_test(rehearsal=reh)]))
+
+
+def test_the_owners_input_by_reference_is_never_a_rehearsal_ref():
+    steps = [{"do": "paste the held-out item", "input_ref": {"id": "rv3:D1c", "path": "h.jsonl"}}]
+    reh = {"input_refs": [{"id": "rv3:d1c"}, {"id": "rv3:D2a"}], "outcome": "produced"}
+    with pytest.raises(Exception, match="owner's own input"):
+        live.LiveRound.model_validate(_draft(tests=[_test(steps=steps, rehearsal=reh)]),
+                                      context=_ctx(rehearsal="ref"))
+
+
+def test_a_step_the_owner_completes_carries_a_slot_not_the_value():
+    steps = [{"do": "send a message to the account", "owner_fills": "a real account handle",
+              "look": "the reply"}]
+    live.LiveRound.model_validate(_draft(tests=[_test(steps=steps)]))
+    with pytest.raises(Exception, match="one clean line"):
+        live.LiveRound.model_validate(_draft(tests=[_test(steps=[dict(steps[0],
+                                                                      owner_fills="a\tb")])]))
+
+
+def test_a_step_can_carry_its_own_outcome_under_the_same_rules():
+    ok = [{"do": "turn 1", "type_text": "hi", "pass_when": "greets «hello»",
+           "fail_when": "an error", "void_when": "service down"},
+          {"do": "turn 2", "type_text": "and then?"}]
+    live.LiveRound.model_validate(_draft(tests=[_test(steps=ok)]))
+    for bad in [dict(ok[0], fail_when=None), dict(ok[0], fail_when="says «hello» then dies"),
+                dict(ok[0], pass_when=None)]:
+        with pytest.raises(Exception):
+            live.LiveRound.model_validate(_draft(tests=[_test(steps=[bad, ok[1]])]))
+
+
+def test_old_chat_name_rounds_read_as_context(proj):
+    live.new_round(str(proj), _draft(tests=[_test(context="CT kat")]), "a", today="2026-12-15")
+    f = proj / "reports" / "live" / "2026-12-15_CT-1215-1" / "round.json"
+    r = json.loads(f.read_text())
+    t = r["tests"][0]
+    t["chat_name"] = t.pop("context")
+    f.write_text(json.dumps(r))
+    snap = live.snapshot(str(proj))
+    assert snap["rounds"][0]["round"]["tests"][0]["context"] == "CT kat"
+    assert snap["profile"]["context_label"] == "chat name"
+
+
+def test_profile_cli_and_schema(proj, capsys):
+    assert live.main(["--root", str(proj), "profile"]) == 0
+    assert "rehearsal: text" in capsys.readouterr().out
+    assert live.main(["--root", str(proj), "schema", "--profile"]) == 0
+    assert "step_kinds" in capsys.readouterr().out

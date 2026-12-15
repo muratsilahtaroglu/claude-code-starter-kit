@@ -1,6 +1,6 @@
 ---
 name: keel-live-round
-description: Write the owner's hands-on test round as DATA the board page shows — a validated round.json under reports/live/ (one round = CT-MMDD-n), rehearsed on two inputs first, then the owner marks pass/fail/void/skip with what they saw on the board's Live rounds tab, and the author reads the verdicts back. Replaces the box-drawn Markdown round and the chat transcription. Run by the session that prepares the owner's live steps (the reviewing session or the orchestrator) after /keel-continue ROUTE sliced the owner's list.
+description: Write the owner's hands-on test round as DATA the board page shows — in THIS project's own scenario (a chat message, a CLI command, a page, a report, a device: designed once with the owner as live_profile) — a validated round.json under reports/live/ (one round = CT-MMDD-n), rehearsed first where the profile calls for it, then the owner marks pass/fail/void/skip with what they saw on the board's Live rounds tab, and the author reads the verdicts back. Replaces the box-drawn Markdown round and the chat transcription. Run by the session that prepares the owner's live steps (the reviewing session or the orchestrator) after /keel-continue ROUTE sliced the owner's list.
 ---
 
 # /keel-live-round — the owner's live round, as data
@@ -21,18 +21,52 @@ orchestrator and the reviewing lane. A round folder is NEW and written ONCE by i
 verdicts file is written ONLY by the board server, from the owner's clicks. So no shared file gets
 a second writer (rules §10.42), and a worker author still never touches TASKS or the index.
 
+**The scenario is the project's.** Not every product is a chatbot. What an owner step IS here, the
+labels of its copy boxes and whether rehearsal applies are designed ONCE per project with the owner
+(step 0) and kept as `live_profile` in `.claude/keel-board.json` (project-owned — `/keel-update`
+never touches it). `live.py new` refuses to write a round until it exists. The engine — a step must
+be able to FAIL, a ✅ string never on the defect path, one writer per file — is the same everywhere.
+
 ## Steps
-1. **Rehearse every test first** (rules §10.41, `/keel-continue` ROUTE): on the real stack, with TWO
+0. **No `live_profile` yet? Design it with the owner first** (`live.py profile` says whether one
+   exists; `live.py schema --profile` prints the shape). Draft it from how THIS product is used, then
+   show it to the owner in the project language and write it only on their explicit approval —
+   it is project governance, like a charter:
+   - `product` — one line: the product, and what the owner does to test it live.
+   - `step_kinds` — the kinds of owner action here, each with what it means in this product
+     (`message` → "type into a new chat" · `command` → "run in a terminal" · `page` → "open and
+     click" · `report` → "read the generated file" · `device` → …).
+   - `context_label` — the label of a test's copyable context (`"chat name"`, `"session"`, a
+     dataset name), or `null` when tests carry none. `copy_label` — the copy box's verb
+     (`type` · `run` · `open`).
+   - `rehearsal` — `text` (two rehearsal inputs as text) · `ref` (by reference: inputs from a
+     held-out set, whose text must never land in a tracked file) · `not_applicable` + a
+     `rehearsal_reason` (nothing in the product learns from or varies with the input — a
+     deterministic page, a report). Decide it by asking "can a rehearsal teach the system the
+     answer?" — an LLM, a cache, a memory, a search index: yes.
+   - `preconditions` — what every round needs first (restart, seed data, a model, a flag); `new`
+     adds them to each round.
+   - `approved` — `"<owner> <YYYY-MM-DD>"`.
+   Also set `live_app_paths` (whose uncommitted changes a mark records) and, if the project has a
+   way to know a test went stale, `live_freshness` (contract below).
+1. **Rehearse every test first** (when the profile says `text` or `ref`) (rules §10.41, `/keel-continue` ROUTE): on the real stack, with TWO
    different inputs of the same shape — never the owner's own input (memories and caches learn from
    the rehearsal). Record them in `rehearsal.inputs`; the model refuses an input equal to a step's
-   `type_text`. Input 1 fails → the test goes back to its lane, not into the round. A behaviour you
+   `type_text`. With `rehearsal: ref`, name them as `input_refs` (`{"id", "path"}` — the text stays
+   in its source) and give an owner input that comes from the same set as the step's `input_ref`:
+   refs are compared by id. Input 1 fails → the test goes back to its lane, not into the round. A behaviour you
    could not produce goes in with `"outcome": "not_produced"` — the page warns the owner it is
    unrehearsed, never presents it as an expected pass.
 2. **Write the draft** (`live.py schema` prints the full JSON schema). Leave `id` empty; test ids are
    short (`T1`, `T2`) and get the round prefix. Per test:
-   - `chat_name` — the name the owner gives the new chat, so a later look finds it.
-   - `steps[]` — `do` (what to do) · `type_text` (EXACTLY what to type; the page copies it without
-     decoration, so «» │ ` and line breaks are refused) · `look` (where to look).
+   - `context` — what the profile's `context_label` names (e.g. the chat or session to open), so a
+     later look finds it. Only when the profile has a label.
+   - `steps[]` — `do` (what to do) · `type_text` (EXACTLY what to type/run/open; the page copies
+     it without decoration, so «» │ ` and invisible or line-break characters are refused) ·
+     `look` (where to look). A value the repo may not hold (a real account handle, a secret) is
+     NEVER written: the step says what the owner supplies in `owner_fills` and the page shows it
+     as a slot. A multi-turn test may give a step its own `pass_when` / `fail_when` /
+     `void_when` (same rules as the test's — a step with a ✅ must be able to FAIL).
    - `pass_when` and **`fail_when`** — both name the string on screen. `fail_when` is REQUIRED: a
      step that cannot fail is not a step. A «quoted literal» of `pass_when` may not also appear in
      `fail_when` / `void_when` (normalised for case, width and spaces) — that literal would pass on
@@ -59,13 +93,21 @@ a second writer (rules §10.42), and a worker author still never touches TASKS o
 ## The page (Live rounds tab of `/keel-board`)
 Open rounds first with progress, then finished ones (searchable by item id, round or title). In a
 round: a red banner when the served code is not the round's commit or the app paths are dirty; the
-precondition checkboxes; per test the copy buttons, the outcomes, and PASSED / FAILED / DOESN'T
+precondition checkboxes; per test the context and copy boxes (labelled by the profile), owner
+slots, per-step outcomes, the outcomes, and PASSED / FAILED / DOESN'T
 COUNT / skip — FAILED and DOESN'T COUNT need "what I saw on screen", skip needs a one-word reason.
 Every mark is appended with time, commit and dirtiness; the history shows all of them, the latest
 counts.
 
-## Settings — `.claude/keel-board.json` (project-owned, all optional)
-`live_authors` · `live_prewrite` (fail-closed command, gets the candidate round's path) ·
-`live_app_paths` (whose dirtiness a verdict records) · `live_freshness` (command printing stale test
-ids for a `round.json` path — e.g. items re-delivered since) · `reserved_ports` (ports the board
-server never binds — the product's own).
+## Settings — `.claude/keel-board.json` (project-owned)
+- `live_profile` — the scenario (step 0). Required for `new`.
+- `live_authors` — who may run `new` (empty = anyone).
+- `live_prewrite` — fail-closed command run on the candidate round's path before anything is
+  written (e.g. a held-out leak scan); a refusal or an unrunnable command writes nothing.
+- `live_app_paths` — the paths whose uncommitted changes a mark records with its commit.
+- `live_freshness` — **contract:** called with a `round.json` path as its LAST argument, it prints
+  one stale test id per line on stdout and exits 0; a non-zero exit or an unrunnable command means
+  "nothing stale". Use it when the project can tell a test was overtaken (its item re-delivered
+  since the round was written). A gate that reads an older Markdown recipe needs an adapter that
+  reads `round.json` (`tests[].id`, `tests[].item_refs`).
+- `reserved_ports` — ports the board server never binds (the product's own).

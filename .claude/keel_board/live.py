@@ -4,7 +4,8 @@
     python3 .claude/keel_board/live.py new DRAFT.json --author @review   # validate, allocate, write
     python3 .claude/keel_board/live.py status CT-1023-1                  # verdicts + the git add line
     python3 .claude/keel_board/live.py list                              # every round, open first
-    python3 .claude/keel_board/live.py schema                            # JSON schema of a draft
+    python3 .claude/keel_board/live.py schema [--profile]                # JSON schema of a draft
+    python3 .claude/keel_board/live.py profile                           # this project's scenario
 
 WHY. A reviewing session wrote each round as Markdown, the owner typed "T1: GEÇTİ — …" back in chat,
 and the orchestrator transcribed it: open and finished rounds lived in different places, a verdict
@@ -19,12 +20,20 @@ A round is FROZEN once written — a correction or a re-run is a NEW round with 
 orchestrator only read; the orchestrator flips items from the verdicts (no auto-flip) and commits the
 verdicts file at sync (`status` prints the exact `git add` line: a pathspec commit skips untracked files).
 
-Project settings (.claude/keel-board.json, all optional):
+THE SCENARIO IS THE PROJECT'S. Not every product is a chatbot: what an owner step IS (a message, a
+command, a page, a report, a device), the label of its copy boxes and whether rehearsal applies are
+designed ONCE per project with the owner and kept as `live_profile` (`live.py schema --profile`);
+`new` refuses to write a round until it exists. The engine below is the same everywhere.
+
+Project settings (.claude/keel-board.json; live_profile required for `new`, the rest optional):
+    live_profile    {product, step_kinds, context_label, copy_label, rehearsal, …, approved}
     live_authors    ["orchestrator", "@review"]   who may run `new` (empty = anyone)
     live_prewrite   "<command>"   run on the candidate round before writing; FAIL-CLOSED (a held-out
                     leak scan, …): rc != 0 or not runnable -> nothing is written
     live_app_paths  ["src/app"]   the paths whose dirtiness a verdict records with its commit
-    live_freshness  "<command>"   prints stale test ids for a round.json path (re-delivered items)
+    live_freshness  "<command>"   CONTRACT: called with a round.json path as its last argument, prints
+                    one stale test id per line on stdout, exits 0 (non-zero or unrunnable =
+                    nothing stale) — e.g. items re-delivered since the round was written
     reserved_ports  [8035]        ports the board server never binds
 Needs pydantic (requirements/tools.txt).
 """
@@ -104,55 +113,162 @@ class _M(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def _profile(info: Optional[ValidationInfo]) -> Optional["LiveProfile"]:
+    p = info.context.get("profile") if (info is not None and info.context) else None
+    return p if isinstance(p, LiveProfile) else None
+
+
+def _outcomes(where: str, pass_when: Optional[str], fail_when: Optional[str],
+              void_when: Optional[str]) -> None:
+    """The owner-step rules, for a test AND for a step that carries its own outcome:
+    it must be able to FAIL, and a ✅ literal may not also sit on the fail/void path."""
+    if len(re.findall(r"\w", norm(fail_when or ""))) < 2:
+        raise ValueError("%s: fail_when names nothing to see — an owner step must be able to FAIL"
+                         % where)
+    if len(re.findall(r"\w", norm(pass_when or ""))) < 2:
+        raise ValueError("%s: pass_when names nothing to see" % where)
+    if norm(pass_when) == norm(fail_when):
+        raise ValueError("%s: pass_when and fail_when say the same thing" % where)
+    others = norm(fail_when) + " | " + norm(void_when or "")
+    for lit in ("".join(g) for g in QUOTED.findall(pass_when or "")):
+        if norm(lit) and _contains(others, norm(lit)):
+            raise ValueError("%s: the ✅ string «%s» also appears on the fail/void path — the owner "
+                             "cannot tell them apart" % (where, lit))
+
+
+class InputRef(_M):
+    """An input named by REFERENCE — its text stays where it lives (a held-out set, a fixture), so a
+    tracked round file never burns it."""
+    id: str = Field(..., description="the input's id in its source, e.g. 'rv3:D1c'")
+    path: str = Field("", description="where the text lives (read by the owner, never copied here)")
+
+    @field_validator("id", "path")
+    @classmethod
+    def _line(cls, v, info: ValidationInfo):
+        if _lenient(info) or (info.field_name == "path" and not v):
+            return v
+        return _clean_line(v, info.field_name)
+
+
+class StepKind(_M):
+    name: str = Field(..., description="a word the rounds use, e.g. 'message', 'command', 'page'")
+    means: str = Field(..., description="what the owner does for it in THIS product")
+
+
+class LiveProfile(_M):
+    """THIS project's live-round scenario — designed once with the owner (/keel-live-round step 0)
+    and kept in `.claude/keel-board.json` as `live_profile`. The kit's engine is generic; what an
+    owner step IS (a chat message, a CLI command, a page, a report, a device) is the project's."""
+    product: str = Field(..., description="one line: the product, and what the owner does live")
+    step_kinds: List[StepKind] = Field(..., min_length=1)
+    context_label: Optional[str] = Field(None, description="label of a test's copyable context "
+                                         "(e.g. 'chat name', 'session'); null = tests carry none")
+    copy_label: str = Field("type", description="label of a step's copy box: type / run / open")
+    rehearsal: Literal["text", "ref", "not_applicable"] = Field(
+        ..., description="text: two rehearsal inputs as text · ref: by reference (held-out sets — "
+        "text must not land in a tracked file) · not_applicable: nothing learns or varies by input")
+    rehearsal_reason: str = Field("", description="required when rehearsal is not_applicable")
+    preconditions: List[str] = Field(default_factory=list, description="added to every round")
+    approved: str = Field(..., description="'<owner> <YYYY-MM-DD>' — the owner approved this scenario")
+
+    @model_validator(mode="after")
+    def _ok(self):
+        for name in ("product", "approved"):
+            _filled(getattr(self, name), name)
+        if self.rehearsal == "not_applicable" and not norm(self.rehearsal_reason):
+            raise ValueError("rehearsal not_applicable needs rehearsal_reason — why nothing here "
+                             "learns from or varies with the input")
+        return self
+
+
 class Step(_M):
     do: str = Field(..., description="what the owner does, in plain words")
-    type_text: Optional[str] = Field(None, description="the exact text the owner types: one line, "
-                                     "no «» │ or backticks — the page copies it verbatim")
-    look: str = Field("", description="where to look on screen")
+    type_text: Optional[str] = Field(None, description="the exact text the owner types/runs/opens: "
+                                     "one line, no «» │ or backticks — the page copies it verbatim")
+    input_ref: Optional[InputRef] = Field(None, description="the owner's input by reference, when "
+                                          "its text may not be in the repo")
+    owner_fills: Optional[str] = Field(None, description="what the OWNER supplies here that the "
+                                       "file may not hold (a real account, a secret) — shown as a slot")
+    look: str = Field("", description="where to look")
+    pass_when: Optional[str] = Field(None, description="optional ✅ for THIS step (multi-turn tests)")
+    fail_when: Optional[str] = Field(None, description="❌ for this step — required with pass_when")
+    void_when: Optional[str] = None
 
-    @field_validator("type_text")
+    @field_validator("type_text", "owner_fills")
     @classmethod
     def _one_clean_line(cls, v, info: ValidationInfo):
-        return v if _lenient(info) else _clean_line(v, "type_text")
+        return v if _lenient(info) else _clean_line(v, info.field_name)
 
     @field_validator("do")
     @classmethod
     def _do(cls, v, info: ValidationInfo):
         return v if _lenient(info) else _filled(v, "do")
 
+    @model_validator(mode="after")
+    def _step_outcome(self, info: ValidationInfo):
+        if _lenient(info):
+            return self
+        if self.pass_when or self.fail_when or self.void_when:
+            _outcomes("step %r" % self.do[:40], self.pass_when, self.fail_when, self.void_when)
+        return self
+
 
 class Rehearsal(_M):
-    inputs: List[str] = Field(..., description="TWO different inputs of the same shape, never the "
-                              "owner's own — caches learn from rehearsals")
-    outcome: Literal["produced", "not_produced"]
+    inputs: List[str] = Field(default_factory=list, description="TWO different inputs of the same "
+                              "shape as TEXT, never the owner's own — caches learn from rehearsals")
+    input_refs: List[InputRef] = Field(default_factory=list, description="the same two, by REFERENCE")
+    outcome: Literal["produced", "not_produced", "not_applicable"]
+    reason: str = Field("", description="required for not_applicable")
     at: Optional[str] = None
 
-    @field_validator("inputs")
-    @classmethod
-    def _two_distinct(cls, v):
-        if len(v) != 2 or len({norm(x) for x in v}) != 2 or not all(norm(x) for x in v):
+    @model_validator(mode="after")
+    def _shape(self, info: ValidationInfo):
+        if _lenient(info):
+            return self
+        if self.outcome == "not_applicable":
+            if self.inputs or self.input_refs or not norm(self.reason):
+                raise ValueError("rehearsal not_applicable takes no inputs and needs a reason")
+            return self
+        if bool(self.inputs) == bool(self.input_refs):
+            raise ValueError("rehearsal needs exactly two DIFFERENT inputs — as text (inputs) OR by "
+                             "reference (input_refs), not both")
+        keys = [norm(x) for x in self.inputs] or [norm(r.id) for r in self.input_refs]
+        if len(keys) != 2 or len(set(keys)) != 2 or not all(keys):
             raise ValueError("rehearsal needs exactly two DIFFERENT non-empty inputs")
-        return v
+        return self
 
 
 class LiveTest(_M):
     id: str = Field(..., description="'T1' in a draft; '<round id>-T1' once written")
     title: str
-    chat_name: Optional[str] = None
+    context: Optional[str] = Field(None, description="the copyable context the profile labels "
+                                   "(context_label) — e.g. the name of the chat/session to open")
     why: str = Field(..., description="the item and what was wrong — why this is being tested")
     item_refs: List[str] = Field(default_factory=list)
     steps: List[Step] = Field(..., min_length=1)
     pass_when: str = Field(..., description="✅ what the owner SEES when it works (quote literals «…»)")
     fail_when: str = Field(..., description="❌ what the owner SEES when it is broken — required")
     void_when: Optional[str] = Field(None, description="⚪ when the result does not count, and why")
-    rehearsal: Rehearsal
+    rehearsal: Optional[Rehearsal] = Field(None, description="required unless the profile says "
+                                           "not_applicable")
 
-    @field_validator("chat_name")
+    @model_validator(mode="before")
     @classmethod
-    def _chat_line(cls, v, info: ValidationInfo):
+    def _legacy(cls, data):
+        # rounds written before the profile carried a chat-specific `chat_name`
+        if isinstance(data, dict) and "chat_name" in data:
+            data = dict(data)
+            cn = data.pop("chat_name")
+            if cn and not data.get("context"):
+                data["context"] = cn
+        return data
+
+    @field_validator("context")
+    @classmethod
+    def _ctx_line(cls, v, info: ValidationInfo):
         if _lenient(info):
             return v
-        return _clean_line(v, "chat_name") if v else None
+        return _clean_line(v, "context") if v else None
 
     @field_validator("title", "why")
     @classmethod
@@ -168,23 +284,36 @@ class LiveTest(_M):
     def _checks(self, info: ValidationInfo):
         if _lenient(info):
             return self
-        if len(re.findall(r"\w", norm(self.fail_when))) < 2:
-            raise ValueError("%s: fail_when names nothing to see — an owner step must be able to "
-                             "FAIL" % self.id)
-        if len(re.findall(r"\w", norm(self.pass_when))) < 2:
-            raise ValueError("%s: pass_when names nothing to see" % self.id)
-        if norm(self.pass_when) == norm(self.fail_when):
-            raise ValueError("%s: pass_when and fail_when say the same thing" % self.id)
-        others = norm(self.fail_when) + " | " + norm(self.void_when or "")
-        for lit in ("".join(g) for g in QUOTED.findall(self.pass_when)):
-            if norm(lit) and _contains(others, norm(lit)):
-                raise ValueError("%s: the ✅ string «%s» also appears on the fail/void path — the "
-                                 "owner cannot tell them apart" % (self.id, lit))
+        _outcomes(self.id, self.pass_when, self.fail_when, self.void_when)
+        prof = _profile(info)
+        if prof is not None and self.context and not prof.context_label:
+            raise ValueError("%s: this project's live_profile has no context_label — drop `context` "
+                             "or add the label to the profile (with the owner)" % self.id)
+        mode = prof.rehearsal if prof is not None else None
+        r = self.rehearsal
+        if r is None:
+            if mode != "not_applicable":
+                raise ValueError("%s: rehearsal is required — rehearse on two inputs first (or the "
+                                 "profile must say not_applicable)" % self.id)
+            return self
+        if mode == "text" and r.outcome != "not_applicable" and r.input_refs:
+            raise ValueError("%s: this profile rehearses with TEXT inputs" % self.id)
+        if mode == "ref" and r.inputs:
+            raise ValueError("%s: this profile rehearses by REFERENCE (input_refs) — input text "
+                             "must not land in a tracked round file" % self.id)
+        if mode in ("text", "ref") and r.outcome == "not_applicable":
+            raise ValueError("%s: this profile requires a rehearsal — not_applicable is the "
+                             "profile's call, not a test's" % self.id)
         typed = {norm(s.type_text) for s in self.steps if s.type_text}
-        for x in self.rehearsal.inputs:
+        for x in r.inputs:
             if norm(x) in typed:
                 raise ValueError("%s: a rehearsal input equals the owner's type_text — rehearse on "
                                  "two OTHER inputs of the same shape" % self.id)
+        owner_refs = {norm(s.input_ref.id) for s in self.steps if s.input_ref}
+        for ref in r.input_refs:
+            if norm(ref.id) in owner_refs:
+                raise ValueError("%s: a rehearsal input_ref is the owner's own input — rehearse on "
+                                 "two OTHER inputs" % self.id)
         return self
 
 
@@ -290,6 +419,24 @@ def owner_tag(root: str) -> str:
     return _git(root, "config", "user.name") or "owner"
 
 
+class NoProfile(ValueError):
+    """The project has not designed its live-round scenario yet."""
+
+
+def load_profile(root: str, cfg: Optional[dict] = None) -> LiveProfile:
+    cfg = load_cfg(root) if cfg is None else cfg
+    raw = cfg.get("live_profile")
+    if not raw:
+        raise NoProfile("no live_profile in .claude/keel-board.json — design THIS project's live-round "
+                        "scenario with the owner first (/keel-live-round step 0; "
+                        "`live.py schema --profile`)")
+    try:
+        return LiveProfile.model_validate(raw)
+    except ValidationError as exc:
+        raise NoProfile("live_profile in .claude/keel-board.json is invalid: %s"
+                        % "; ".join(e.get("msg", "") for e in exc.errors())) from None
+
+
 def live_root(root: str) -> str:
     return os.path.join(root, LIVE_DIR)
 
@@ -392,6 +539,12 @@ def new_round(root: str, draft: dict, author: str, today: Optional[str] = None) 
                               % (author, ", ".join(cfg["live_authors"])))
     if draft.get("id"):
         raise ValueError("leave `id` empty — `new` allocates it")
+    prof = load_profile(root, cfg)
+    ctx = {"profile": prof}
+    pre = list(draft.get("preconditions") or [])
+    have = {norm(x) for x in pre if isinstance(x, str)}
+    pre = [x for x in prof.preconditions if norm(x) not in have] + pre   # the profile's come first
+    draft = dict(draft, preconditions=pre)
     draft = dict(draft, author=author, date=draft.get("date") or today
                  or _dt.date.today().isoformat())
     try:
@@ -401,7 +554,7 @@ def new_round(root: str, draft: dict, author: str, today: Optional[str] = None) 
     except (ValueError, TypeError):
         raise ValueError("date must be a real YYYY-MM-DD date, got %r" % draft["date"]) from None
     draft["serving_commit"] = draft.get("serving_commit") or serving_state(root, cfg)[0]
-    LiveRound.model_validate(draft).model_dump_json()         # validate AND serialise BEFORE
+    LiveRound.model_validate(draft, context=ctx).model_dump_json()   # validate AND serialise BEFORE
                                                               # anything exists (a lone surrogate
                                                               # passes the model, not the dump)
     if draft.get("parent") and not find_dir(root, draft["parent"]):
@@ -415,7 +568,7 @@ def new_round(root: str, draft: dict, author: str, today: Optional[str] = None) 
         draft["id"] = rid
         draft["tests"] = [dict(t, id="%s-%s" % (rid, t["id"]) if not str(t["id"]).startswith(rid)
                                else t["id"]) for t in draft["tests"]]
-        body = LiveRound.model_validate(draft).model_dump_json(indent=1) + "\n"
+        body = LiveRound.model_validate(draft, context=ctx).model_dump_json(indent=1) + "\n"
         with open(tmp, "x", encoding="utf-8") as fh:
             fh.write(body)
             fh.flush()
@@ -574,7 +727,14 @@ def snapshot(root: str) -> dict:
         return (r["round"]["date"], int(m.group(2)) if m else 0)
     opened = sorted((r for r in rounds if r["state"] == "open"), key=order, reverse=True)
     done = sorted((r for r in rounds if r["state"] != "open"), key=order, reverse=True)
-    return {"now_commit": head, "now_dirty": dirty, "rounds": opened + done, "errors": errors}
+    try:
+        prof = load_profile(root, cfg).model_dump()
+    except NoProfile as exc:
+        prof = None
+        if rounds or cfg.get("live_profile"):
+            errors.append({"dir": ".claude/keel-board.json", "error": str(exc)})
+    return {"now_commit": head, "now_dirty": dirty, "profile": prof, "rounds": opened + done,
+            "errors": errors}
 
 
 def git_add_line(root: str, d: str) -> Optional[str]:
@@ -595,11 +755,29 @@ def main(argv=None) -> int:
     s = sub.add_parser("status")
     s.add_argument("round")
     sub.add_parser("list")
-    sub.add_parser("schema")
+    sc = sub.add_parser("schema")
+    sc.add_argument("--profile", action="store_true", help="the live_profile schema instead")
+    sub.add_parser("profile", help="validate and show this project's live_profile")
     a = ap.parse_args(argv)
     root = os.path.abspath(a.root)
     if a.cmd == "schema":
-        print(json.dumps(LiveRound.model_json_schema(), indent=1, ensure_ascii=False))
+        model = LiveProfile if a.profile else LiveRound
+        print(json.dumps(model.model_json_schema(), indent=1, ensure_ascii=False))
+        return 0
+    if a.cmd == "profile":
+        try:
+            prof = load_profile(root)
+        except NoProfile as exc:
+            print("[keel] %s" % exc, file=sys.stderr)
+            return 1
+        print("product:   %s\napproved:  %s\nrehearsal: %s%s\ncontext:   %s · copy box: %s" % (
+            prof.product, prof.approved, prof.rehearsal,
+            (" — " + prof.rehearsal_reason) if prof.rehearsal_reason else "",
+            prof.context_label or "(none)", prof.copy_label))
+        for k in prof.step_kinds:
+            print("  step %-10s %s" % (k.name, k.means))
+        for x in prof.preconditions:
+            print("  every round: %s" % x)
         return 0
     if a.cmd == "new":
         try:

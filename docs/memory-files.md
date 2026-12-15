@@ -219,7 +219,9 @@ origin: <…>` line, which the orchestrator's ASSIGN step writes (`/keel-continu
 validated `reports/live/<date>_CT-MMDD-n/round.json`, written once by its author. The owner marks it
 on the board's Live rounds tab. The server appends each mark to the round's `verdicts.jsonl` and
 never commits. The orchestrator flips items from those verdicts and commits the file at sync. Each
-file has exactly one writer, so the split of §10.42 holds by construction.
+file has exactly one writer, so the split of §10.42 holds by construction. The SCENARIO is the
+project's own: what an owner step is (a message, a command, a page, a report) and whether rehearsal
+applies are designed once with the owner as `live_profile` in `.claude/keel-board.json`.
 
 ## `PLAN.md` — where the whole journey stands
 
