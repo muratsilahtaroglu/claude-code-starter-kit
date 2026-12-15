@@ -12,7 +12,7 @@ Checklist:
 - [ ] **Working product** — the phase's feature runs; include a one-line "how to test this" **for the
   user**. What only a human can verify (browser/UX, prod host, real creds) is handed off as a recipe
   and tracked in HANDOVER (d) — never silently assumed passed.
-- [ ] **Tests** — relevant unit/integration (e2e if needed) written and run via `make test` (auto-log →
+- [ ] **Tests** — relevant unit/integration (e2e if needed) written and run via `make test KIT=1` (the phase gate includes the kit's own tests; auto-log →
   `reports/tests/<date>/`); the phase's **committed summary** written to `reports/tests/<date>-phase<N>.md`
   (suites, counts, what was verified, and **measured durations**: suite runtime + the gate's key step
   timings — WHAT to time is project-specific (E2E latency, first token, query ms, batch throughput, …) —

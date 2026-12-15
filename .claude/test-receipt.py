@@ -9,7 +9,9 @@ once" rule had already drifted back to 3-5x, so this is a mechanism, not a rule.
   run    Run pytest FRESH (always — this is also the gate). Log to reports/tests/<date>/<time>-pytest.log
          with a trailer the WRAPPER writes (rc · counts from junit · duration — never parsed from
          pytest's own output, so `-q`/`-qq` can't blank it), and write a receipt keyed by
-         INPUT fingerprint + ENV fingerprint + the full pytest command + network mode.
+         INPUT fingerprint + ENV fingerprint + the full pytest command + network mode. The DEFAULT
+         selection skips the kit's own tests (test_keel_*) while the tooling they test is unchanged
+         since their green run (`--kit always` / `make test KIT=1` forces them — see "kit tests").
   check  RECOMPUTE both fingerprints from the tree in front of you and print REUSE (exit 0: names the
          green receipt + its log) or RUN (exit 1: says what differs). The receipt's verdict is only
          believed when the log it names still ends with the wrapper's GREEN trailer for that receipt.
@@ -76,6 +78,7 @@ Python 3.8 compatible, stdlib only.
 """
 import argparse
 import datetime as _dt
+import fnmatch
 import glob
 import hashlib
 import hmac
@@ -915,9 +918,9 @@ def _write_record(store, rec, stem):
     return path
 
 
-def open_waivers(recs, gate_key):
+def open_waivers(recs, gate_keys):
     last_gate = max((r.get("created", "") for r in recs
-                     if is_green(r) and r.get("selection_key") == gate_key), default="")
+                     if is_green(r) and r.get("selection_key") in gate_keys), default="")
     return [r for r in recs if r.get("kind") == "waiver" and r.get("created", "") > last_gate]
 
 
@@ -929,15 +932,116 @@ def _key(sel):
     return json.dumps(sel)
 
 
+# ---------------------------------------------------------------- kit tests
+# The kit's own tests (tests/**/test_keel_*.py) test the TOOLING under .claude/, which a project
+# changes only on /keel-update or a local tooling edit — yet they ran in every full gate (field:
+# test_keel_test_receipt.py alone ~5 min, more than most of the project's own suite). So a run of the
+# DEFAULT selection skips them while the files they test are byte-identical to their last green run
+# (`<store>/kit-green.json`), and includes them otherwise. `--kit always` (`make test KIT=1`) forces
+# them: the phase/merge gate. An explicit selection is never altered.
+KIT_TEST_GLOB = "test_keel_*.py"
+KIT_IGNORE = "--ignore-glob=*/" + KIT_TEST_GLOB
+KIT_SCOPE = (".claude", ".gitignore", "Makefile", "pyproject.toml", "pytest.ini", "setup.cfg",
+             "tox.ini", "conftest.py", "tests")
+# ritual STATE under .claude/ (no kit test reads the live copy) — a change there is not a tooling change
+KIT_STATE = {".claude/last-audit", ".claude/lessons-backlog", ".claude/tasks-backlog",
+             ".claude/citation-debt"}
+
+
+def _kit_file(rel):
+    r = rel.replace(os.sep, "/")
+    if _is_cache(r) or r in KIT_STATE:
+        return False
+    if r.startswith("tests/"):
+        base = r.rsplit("/", 1)[-1]
+        return base == "conftest.py" or fnmatch.fnmatch(base, KIT_TEST_GLOB)
+    return True
+
+
+def kit_fingerprint(root, env_fp):
+    """sha256 over the content of every non-ignored kit-tooling file + the env key; None when git
+    cannot list the tree (then the kit tests always run). Links key by target, never followed."""
+    listed = _zlist(root, "ls-files", "-z", "-c", "-o", "--exclude-standard", "--", *KIT_SCOPE)
+    if listed is None:
+        return None, 0
+    files = sorted({f for f in listed if _kit_file(f)})
+    h = hashlib.sha256(env_fp.encode())
+    for rel in files:
+        p = os.path.join(root, rel)
+        if os.path.islink(p):
+            tok = "link:" + os.readlink(p)
+        elif os.path.isfile(p):
+            try:
+                tok = _file_digest(p)
+            except OSError:
+                tok = "unreadable"
+        else:
+            tok = "missing"
+        h.update(("%s\0%s\n" % (rel, tok)).encode("utf-8", "surrogateescape"))
+    return h.hexdigest(), files
+
+
+def kit_tests_present(files):
+    return any(f.startswith("tests/") and fnmatch.fnmatch(f.rsplit("/", 1)[-1], KIT_TEST_GLOB)
+               for f in files or ())
+
+
+def _kit_stamp_path(root):
+    return os.path.join(store_dir(root), "kit-green.json")
+
+
+def kit_plan(root, raw, mode, env_fp):
+    """-> (raw selection to run, kit dict). Only the DEFAULT selection is ever narrowed."""
+    kit = {"state": "n/a", "fp": None, "why": ""}
+    if normalize_selection(root, raw) != list(DEFAULT_SELECTION):
+        return raw, kit
+    fp, files = kit_fingerprint(root, env_fp)
+    kit["fp"] = fp
+    if not kit_tests_present(files):
+        return raw, kit
+    if mode == "always":
+        kit.update(state="included", why="forced (KIT=1)")
+        return raw, kit
+    try:
+        with open(_kit_stamp_path(root), encoding="utf-8") as fh:
+            stamp = json.load(fh)
+    except (OSError, ValueError):
+        stamp = None
+    if not isinstance(stamp, dict) or fp is None:
+        kit.update(state="included", why="no green kit-test run recorded on this repo yet")
+    elif stamp.get("fp") != fp:
+        kit.update(state="included", why="the kit tooling they test changed since their green run %s"
+                   % str(stamp.get("at", "?"))[:16].replace("T", " "))
+    else:
+        kit.update(state="skipped", why="the kit tooling they test is unchanged since their green "
+                   "run %s (%s)" % (str(stamp.get("at", "?"))[:16].replace("T", " "), stamp.get("log", "?")))
+        return list(raw) + [KIT_IGNORE], kit
+    return raw, kit
+
+
+def kit_say(kit):
+    if kit["state"] == "skipped":
+        say("test-receipt: kit tests (%s) SKIPPED — %s; `make test KIT=1` runs them"
+            % (KIT_TEST_GLOB, kit["why"]))
+    elif kit["state"] == "included":
+        say("test-receipt: kit tests (%s) included — %s" % (KIT_TEST_GLOB, kit["why"]))
+
+
+def _gate_keys(root):
+    base = normalize_selection(root, DEFAULT_SELECTION)
+    return {_key(base), _key(base + [KIT_IGNORE])}
+
+
 def _context(args):
     root = repo_root(args.root)
     pytest_cmd = shlex.split(args.pytest)
-    raw = list(args.selection or DEFAULT_SELECTION)
+    env_fp, env_detail = env_fingerprint(root, os.environ, pytest_cmd)
+    raw, kit = kit_plan(root, list(args.selection or DEFAULT_SELECTION),
+                        getattr(args, "kit", "auto"), env_fp)
     sel = normalize_selection(root, raw)
     specs = selection_specs(root, raw + pytest_cmd[1:])
     inputs = fingerprint_inputs(root, specs)
-    env_fp, env_detail = env_fingerprint(root, os.environ, pytest_cmd)
-    return root, pytest_cmd, raw, sel, specs, inputs, env_fp, env_detail
+    return root, pytest_cmd, raw, sel, specs, inputs, env_fp, env_detail, kit
 
 
 def count_external(root, pytest_cmd, raw):
@@ -997,7 +1101,8 @@ def cmd_run(args):
 
 
 def _run(args, snap):
-    root, pytest_cmd, raw, sel, specs, inputs, env_fp, env_detail = _context(args)
+    root, pytest_cmd, raw, sel, specs, inputs, env_fp, env_detail, kit = _context(args)
+    kit_say(kit)
     run_root = snap or root
     live_fp = inputs["fp"]
     if snap:  # the receipt vouches for what the FROZEN tree held — that is what was tested
@@ -1117,13 +1222,20 @@ def _run(args, snap):
         verdict = "GREEN" if is_green(rec) else "NOT GREEN"
         trailer = "%s %s · %s · receipt %s\n" % (TRAILER, verdict, summary, os.path.basename(path))
         lf.write(trailer)
+    if kit["state"] == "included" and is_green(rec) and kit["fp"] is not None \
+            and kit_fingerprint(run_root, env_fp)[0] == kit["fp"]:  # tooling unmoved while it ran
+        tmp = _kit_stamp_path(root) + ".%d.tmp" % os.getpid()
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"fp": kit["fp"], "at": rec["created"], "log": rec["log"]}, fh)
+        os.replace(tmp, _kit_stamp_path(root))
     say(trailer.rstrip())
     say("# log: %s" % os.path.relpath(log, root))
     return rc
 
 
 def cmd_check(args):
-    root, pytest_cmd, raw, sel, _specs, inputs, env_fp, env_detail = _context(args)
+    root, pytest_cmd, raw, sel, _specs, inputs, env_fp, env_detail, kit = _context(args)
+    kit_say(kit)
     network = "allowed" if args.allow_network else "blocked"
     recs = load_records(store_dir(root))
     same_sel = [r for r in recs if r.get("kind") == "run" and r.get("selection_key") == _key(sel)]
@@ -1146,8 +1258,7 @@ def cmd_check(args):
             "— nothing can be reused; point PYTEST at the environment's python: "
             "PYTEST='<venv>/bin/python -m pytest'" % args.pytest)
         return 1
-    gate_key = _key(normalize_selection(root, DEFAULT_SELECTION))
-    for w in open_waivers(recs, gate_key):
+    for w in open_waivers(recs, _gate_keys(root)):
         say("WAIVER OPEN: %s by %s — %r (%s). The next gate run is mandatory before another move."
             % (w.get("created", "")[:16], w.get("by"), w.get("quote"), w.get("what", "")))
     if inputs["note"]:
@@ -1217,8 +1328,7 @@ def cmd_waive(args):
 def cmd_status(args):
     root = repo_root(args.root)
     recs = load_records(store_dir(root))
-    gate_key = _key(normalize_selection(root, DEFAULT_SELECTION))
-    ws = open_waivers(recs, gate_key)
+    ws = open_waivers(recs, _gate_keys(root))
     say("open waivers: %d" % len(ws))
     for w in ws:
         say("  %s by %s — %r %s" % (w["created"][:16], w.get("by"), w.get("quote"), w.get("what", "")))
@@ -1242,6 +1352,11 @@ def main(argv=None):
                        help="command that runs pytest (default: $PYTEST or 'pytest'); part of the key")
         p.add_argument("--allow-network", action="store_true",
                        help="do not load keel_netguard (recorded; never matches a blocked run)")
+        p.add_argument("--kit", choices=("auto", "always"),
+                       default="always" if os.environ.get("KEEL_KIT_TESTS", "") not in ("", "0") else "auto",
+                       help="kit tests (test_keel_*) in the DEFAULT selection: auto = skip while the "
+                            "tooling they test is unchanged since their green run; always = run them "
+                            "(the phase gate); $KEEL_KIT_TESTS=1")
         if name == "run":
             p.add_argument("--frozen", action="store_true",
                            default=os.environ.get("KEEL_TEST_FROZEN", "") not in ("", "0"),

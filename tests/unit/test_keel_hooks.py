@@ -165,6 +165,43 @@ def test_block_dangerous(expected, cmd, tmp_path):
     assert rc == expected, f"expected {verb} for: {cmd}"
 
 
+WAIT_LOOP_CASES = [
+    # field: 14 foreground polls (~66 min) waited for jobs the agent itself had started
+    (BLOCK, "until grep -q passed out.log; do sleep 20; done"),
+    (BLOCK, 'timeout 500 bash -c "until [ -s r.txt ]; do sleep 30; done"; cat r.txt'),
+    (BLOCK, "while ! test -f done.flag; do sleep 5; done"),
+    (BLOCK, "cd x && while pgrep -f pytest >/dev/null; do sleep 1m; done"),
+    (BLOCK, "while true; do sleep 10.5; done"),
+    (BLOCK, "until [ -f r.txt ]\ndo\n  sleep 20\ndone"),                 # the multi-line spelling
+    (BLOCK, "cat > /dev/null <<'X'\nnote\nX\nuntil [ -f r ]; do sleep 9; done"),  # loop AFTER a heredoc
+    (ALLOW, "cat > wait.sh <<'EOF'\nuntil [ -f r ]; do sleep 20; done\nEOF"),     # a heredoc BODY is data
+    (ALLOW, "python3 - <<'PY'\nCASES = ['while x; do sleep 9; done']\nPY"),     # ... also inside Python
+    (ALLOW, "until curl -sf localhost:8000/health; do sleep 1; done"),  # a short boot poll
+    (ALLOW, "while read -r f; do wc -l \"$f\"; done < list.txt"),        # a loop, no sleep
+    (ALLOW, "sleep 30 && make test"),                                     # no loop (the harness owns plain sleeps)
+    (ALLOW, "python3 - <<'PY'\nwhile True:\n    time.sleep(10)\nPY"),    # Python, not a shell wait
+    (ALLOW, "grep -c until notes.md; sleep 6; echo while"),               # words, not a loop
+]
+
+
+@pytest.mark.parametrize("expected,cmd", WAIT_LOOP_CASES,
+                         ids=[f"{'block' if e == BLOCK else 'allow'}:{c[:40]}" for e, c in WAIT_LOOP_CASES])
+def test_a_foreground_wait_loop_is_blocked_and_a_background_one_is_not(expected, cmd, tmp_path):
+    rc, out = run_hook("block-dangerous.sh", bash_call(cmd), tmp_path)
+    assert rc == expected, out
+    if expected == BLOCK:
+        assert "run_in_background" in out and "notification" in out and "Monitor" in out
+        bg = {"tool_name": "Bash", "tool_input": {"command": cmd, "run_in_background": True}}
+        assert run_hook("block-dangerous.sh", bg, tmp_path)[0] == ALLOW
+
+
+def test_the_background_flag_never_hides_the_other_rules(tmp_path):
+    bg = {"tool_name": "Bash", "tool_input": {"command": "rm -rf /", "run_in_background": True}}
+    assert run_hook("block-dangerous.sh", bg, tmp_path)[0] == BLOCK
+    ml = {"tool_name": "Bash", "tool_input": {"command": "echo hi\nrm -rf ~"}}
+    assert run_hook("block-dangerous.sh", ml, tmp_path)[0] == BLOCK  # a multi-line command still parses
+
+
 # --------------------------------------------------------------------------
 # owner-guard.sh — owner-only walls on multi-user projects
 # --------------------------------------------------------------------------

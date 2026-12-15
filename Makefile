@@ -36,11 +36,16 @@ SEL ?= tests/
 # sessions make during a long gate run cannot spoil its receipt. Rationale, trust model + limits:
 # .claude/test-receipt.py.
 FROZEN ?=
+# KIT=1: also run the kit's own tests (tests/**/test_keel_*.py). Without it the DEFAULT selection
+# skips them while the tooling they test (.claude/, Makefile, test config) is byte-identical to their
+# last green run — they test kit tooling, not your product (field: ~5 of a gate's minutes). The phase
+# gate (/keel-phase-review) runs KIT=1; /keel-update changes the tooling, so they run after it anyway.
+KIT ?=
 test:  ## Run the suite FRESH (the gate) — log reports/tests/<date>/<time>-pytest.log + a receipt
-	@python3 .claude/test-receipt.py run $(if $(FROZEN),--frozen) --pytest "$(PYTEST)" -- $(SEL)
+	@python3 .claude/test-receipt.py run $(if $(FROZEN),--frozen) $(if $(KIT),--kit always) --pytest "$(PYTEST)" -- $(SEL)
 
 test-check:  ## Review/GO: green run of exactly this tree+env+selection? REUSE (read its log) or RUN
-	@python3 .claude/test-receipt.py check --pytest "$(PYTEST)" -- $(SEL)
+	@python3 .claude/test-receipt.py check $(if $(KIT),--kit always) --pytest "$(PYTEST)" -- $(SEL)
 
 test-status:  ## Open test waivers + the newest test receipts
 	@python3 .claude/test-receipt.py status

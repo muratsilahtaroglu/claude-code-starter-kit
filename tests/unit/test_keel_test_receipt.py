@@ -694,6 +694,85 @@ def test_waiver_stays_open_until_a_green_gate_run(repo):
     assert b"open waivers: 0" in _tool(repo, "status").stdout
 
 
+# ------------------------------------------------------------------ kit tests in the default gate
+def _kit_repo(repo, body="def test_k():\n    assert True\n"):
+    (repo / ".claude").mkdir(exist_ok=True)
+    (repo / ".claude" / "tool.py").write_text("V = 1\n")
+    (repo / "tests" / "test_keel_tool.py").write_text(body)
+    return repo
+
+
+def _passed(repo):
+    return _receipts(repo)[-1]["passed"]
+
+
+def test_kit_tests_run_until_green_then_skip_while_the_tooling_is_unchanged(repo):
+    _kit_repo(repo)
+    r = _run(repo)
+    assert r.returncode == 0 and b"kit tests (test_keel_*.py) included" in r.stdout and _passed(repo) == 2
+    r = _run(repo)
+    assert r.returncode == 0 and b"SKIPPED" in r.stdout and _passed(repo) == 1
+    c = _check(repo)
+    assert c.returncode == 0 and b"REUSE" in c.stdout and b"SKIPPED" in c.stdout
+    (repo / "src" / "mod.py").write_text("X = 1  # product edit\n")  # not kit tooling
+    assert _run(repo).returncode == 0 and _passed(repo) == 1
+    (repo / ".claude" / "last-audit").write_text("2026-12-15\n")  # ritual state, not tooling
+    assert _run(repo).returncode == 0 and _passed(repo) == 1
+    (repo / ".claude" / "tool.py").write_text("V = 2\n")  # a tooling edit brings them back
+    r = _run(repo)
+    assert b"changed since their green run" in r.stdout and _passed(repo) == 2
+    assert _run(repo).returncode == 0 and _passed(repo) == 1
+
+
+@pytest.mark.parametrize("edit", ["Makefile", ".gitignore", "tests/conftest.py", "tests/test_keel_tool.py",
+                                  ".claude/hooks/new.sh", "env"])
+def test_every_kind_of_kit_input_makes_the_kit_tests_due(repo, edit):
+    _kit_repo(repo)
+    assert _run(repo).returncode == 0 and _passed(repo) == 2
+    env = None
+    if edit == "env":
+        env = {"ENV": "other"}
+    else:
+        f = repo / edit
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text((f.read_text() if f.exists() else "") + "\n# edited\n")
+    r = _run(repo, env=env)
+    assert r.returncode == 0 and b"included" in r.stdout and _passed(repo) == 2, r.stdout
+
+
+def test_kit_always_and_an_explicit_selection_are_never_narrowed(repo):
+    _kit_repo(repo)
+    assert _run(repo).returncode == 0
+    r = _run(repo, env={"KEEL_KIT_TESTS": "1"})
+    assert b"forced (KIT=1)" in r.stdout and _passed(repo) == 2
+    r = _tool(repo, "run", "--kit", "always", "--pytest", PYTEST, "--", "tests")
+    assert r.returncode == 0 and _passed(repo) == 2
+    r = _run(repo, "tests/test_keel_tool.py")
+    assert b"kit tests" not in r.stdout and _passed(repo) == 1  # it ran the kit test it named
+
+
+def test_a_red_kit_run_never_marks_the_kit_tests_green(repo):
+    _kit_repo(repo, "def test_k():\n    assert False\n")
+    assert _run(repo).returncode != 0
+    assert not (repo / ".git" / "keel" / "test-receipts" / "kit-green.json").exists()
+    r = _run(repo)
+    assert b"no green kit-test run" in r.stdout and r.returncode != 0  # still runs, still red
+
+
+def test_a_gate_run_that_skipped_the_kit_tests_settles_a_waiver(repo):
+    _kit_repo(repo)
+    assert _run(repo).returncode == 0
+    assert _tool(repo, "waive", "--by", "owner", "--quote", "ship it").returncode == 0
+    assert b"open waivers: 1" in _tool(repo, "status").stdout
+    r = _run(repo)
+    assert b"SKIPPED" in r.stdout and b"open waivers: 0" in _tool(repo, "status").stdout
+
+
+def test_the_kits_makefile_passes_kit_to_both_run_and_check():
+    mk = open(os.path.join(ROOT, "Makefile"), encoding="utf-8").read()
+    assert mk.count("$(if $(KIT),--kit always)") == 2
+
+
 def test_receipts_live_in_the_common_git_dir_shared_by_worktrees(repo):
     _git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
     _git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")

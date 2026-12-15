@@ -1,13 +1,27 @@
 #!/usr/bin/env bash
-# PreToolUse(Bash) hook — blocks a few catastrophic / secret-leaking commands (rules.md §5,§6).
+# PreToolUse(Bash) hook — blocks a few catastrophic / secret-leaking commands (rules.md §5,§6),
+# plus one measured WASTE pattern: a foreground wait loop (rule 5).
 # Contract: read the tool call as JSON on stdin; exit 2 = BLOCK the command, exit 0 = allow.
 # Deliberately conservative (few, high-signal patterns) so it doesn't nag on normal work. Tune freely.
 
 # Fail-open trade-off (documented): if python3 is missing or stdin isn't JSON, we allow with a stderr
 # note rather than blocking every Bash call — this hook is belt-and-suspenders on top of rules.md, and
 # a broken guard must not brick the session. The gitleaks pre-commit hook + CI are the backstops.
-cmd="$(python3 -c 'import sys, json; print(json.load(sys.stdin).get("tool_input", {}).get("command", ""))' 2>/dev/null)" \
+# First line = 1 when the call is a FOREGROUND wait loop (rule 5, decided here: heredoc bodies need
+# a real parser, not grep), the rest = the command.
+parsed="$(python3 -c 'import sys, json, re
+t = json.load(sys.stdin).get("tool_input", {})
+c = t.get("command", "") or ""
+# heredoc BODIES are data written somewhere (a script, a test table), not commands run now
+body = re.sub(r"<<-?[ \t]*([\x27\"]?)([A-Za-z_]\w*)\1[^\n]*\n.*?\n[ \t]*\2[ \t]*(?=\n|$)", "<<DATA", c, flags=re.S)
+flat = body.replace("\n", ";")
+loop = re.search(r"(^|[;&|({]|-c[ \t]+[\x27\"])[ \t]*(until|while)[ \t].*?;[ \t]*do([ \t;]|$)", flat)
+nap = re.search(r"sleep[ \t]+(([5-9]|[1-9][0-9]+)(\.[0-9]+)?s?(?![0-9.])|[0-9.]+[mhd])", flat)
+print("1" if loop and nap and not t.get("run_in_background") else "0"); print(c)' 2>/dev/null)" \
   || echo "block-dangerous.sh: could not parse hook input — allowing (check python3)" >&2
+waitloop="${parsed%%$'\n'*}"
+cmd="${parsed#*$'\n'}"
+[ "$cmd" = "$parsed" ] && cmd=""
 [ -z "$cmd" ] && exit 0
 
 block() {
@@ -85,6 +99,22 @@ fi
 # 4) Piping remote content straight into a shell.
 if printf '%s' "$cmd" | grep -Eq '(curl|wget)[^|]*\|[[:space:]]*(sudo[[:space:]]+)?(ba)?sh([[:space:]]|$)'; then
   block "piping remote content into a shell (supply-chain risk, docs/security.md)"
+fi
+
+# 5) A FOREGROUND wait loop — `until <cond>; do sleep 20; done`, `timeout 500 bash -c "while …;
+#    sleep 30; done"`. Field (one team, 7 days): 14 such loops held their sessions ~66 min, waiting
+#    for jobs the same agent had started (a background `make test`, a citation check) — the harness
+#    already WAKES the agent when a background job ends. The fix is to start the JOB in the
+#    background and stop, not to poll it. Scope: a `until`/`while` loop whose body sleeps >= 5 s
+#    (or m/h/d), in a call NOT run in the background; the keyword must sit in COMMAND position
+#    (`grep until notes` is not a loop), one-line or multi-line spelling. Heredoc BODIES are not
+#    scanned: writing a file that holds such a loop is data (a false positive blocked this very
+#    hook's own test edit). Decided in the python parse above. A short poll (a server's 1-2 s
+#    boot) and every background call stay allowed.
+if [ "$waitloop" = "1" ]; then
+  block "a foreground wait loop (until/while … sleep). Start the JOB itself with run_in_background: true
+  and end your turn — its completion notification wakes you; do NOT re-run it in the foreground.
+  To wait on something you did not start, use the Monitor tool (or a background loop)."
 fi
 
 exit 0

@@ -3,7 +3,9 @@
 <!-- `test_<name>.py` — what it guards + origin (phase/bug). Example:
 `test_scoring.py` — scoring edge cases: 0-price, missing fields (phase 2; the silent-NaN bug). -->
 
-`test_keel_hooks.py` — the kit's own hook regression matrix (225 cases: block-dangerous ·
+`test_keel_hooks.py` — the kit's own hook regression matrix (240 cases: block-dangerous, incl. the
+FOREGROUND wait-loop rule — one-line and multi-line `until/while … sleep` blocked, a heredoc BODY,
+a short boot poll and every background call allowed, the background flag never hides another rule ·
 owner-guard · reground TASKS parsing + repo invariants · the workspace-trust check that names
 allow rules withheld until the trust dialog is accepted, silent when trusted, when there are no
 allow rules, or when the config is unreadable · the review-DECAY check: an old delivery is named
@@ -38,7 +40,9 @@ silent event kind as an INSTRUMENT gap). Origin: a false "hooks are double-firin
 ran at every session start for two days, caused by test runs writing into the live telemetry
 (`reports/2026-08-19-observability-audit.md`). KIT-OWNED — `/keel-update` replaces `test_keel_*.py`.
 
-`test_keel_context_cost.py` — the token-cost instrument `make context-cost` (28 cases: duplicate
+`test_keel_context_cost.py` — the token-cost instrument `make context-cost` (35 cases: a Bash call
+matching a settings `ask` rule (git push, also inside `&&` chains) is WAITING FOR APPROVAL, not tool
+time, and has its own report column · duplicate
 per-content-block lines count once · baseline = first call after start or compaction · per-agent
 attribution via the identity map · 1-hour cache writes priced above 5-minute ones · date window ·
 memory measured from the transcript, disk fallback labelled · an empty window is an instrument
@@ -75,7 +79,11 @@ pydantic (`make tools-install`). Origin: the first live run against two field pr
 found the assigner on 3 items until the mid-line spelling was matched (then 87). KIT-OWNED.
 
 `test_keel_test_receipt.py` — the test receipt (`make test` / `make test-check`), the read-set
-recorder and the network guard (the cases a review would otherwise RE-RUN for). Inputs: uncommitted
+recorder and the network guard (the cases a review would otherwise RE-RUN for). KIT TESTS: the
+default selection skips `test_keel_*` while the kit tooling (non-ignored `.claude/`, Makefile,
+.gitignore, test config, conftest, the kit tests, env) is unchanged since their green run, and
+includes them on any change of each kind; ritual state (`.claude/last-audit`) is not tooling; a red
+run never stamps; `KIT=1` and an explicit selection are never narrowed; a skip-mode gate settles a waiver. Inputs: uncommitted
 and untracked files, ignored local config under `+config`, symlink targets, nested repos, files the
 command names (never option DIRECTORIES), no crash on unreadable files. READ SET (the open class):
 a flat-layout root module, a `pythonpath` ini dir, a helper one package up, code imported from

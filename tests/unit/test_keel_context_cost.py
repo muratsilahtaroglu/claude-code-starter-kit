@@ -14,6 +14,8 @@ Run: `make test` or `pytest tests/unit/test_keel_context_cost.py -v`.
 
 import importlib.util
 import json
+
+import pytest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -382,3 +384,46 @@ def test_a_parked_session_is_idle_not_waiting_for_days(tmp_path):
     assert sp["human_wait"] == 3600 and sp["wake_wait"] == 3600
     assert sp["idle"] == (5 * day - 5 - 3600) + (day - 3 - 3600)
     assert sp["model"] == 10 and sp["responses"] == [5, 3]
+
+
+def _bash(sec, tool_id, command):
+    o = _asst(sec, tool_id=tool_id)
+    o["message"]["content"][0]["input"] = {"command": command}
+    return o
+
+
+@pytest.mark.parametrize("command,gated", [
+    ("git push origin main", True),
+    ("git add x && git commit -qm m && git push -q origin main && git status", True),
+    ("GIT_SSH_COMMAND=ssh git push", True),
+    ("git status; git log -1", False),
+    ("git pushd-like-tool", False),   # a prefix match must end at a word boundary
+    ("echo 'git push is gated'", False),
+])
+def test_an_ask_rule_bash_call_is_waiting_for_approval_not_tool_time(tmp_path, command, gated):
+    # field: one `git add … && git push` waited 2 h for the owner and read as 2 h of Bash
+    root = tmp_path / "proj"
+    (root / ".claude").mkdir(parents=True)
+    (root / ".claude" / "settings.json").write_text(json.dumps(
+        {"permissions": {"ask": ["Bash(git push:*)", "Read(./x)"]}}))
+    rules = cc.ask_rules(str(root))
+    assert rules == [("git push", True)]
+    p = tmp_path / "a.jsonl"
+    p.write_text("\n".join(json.dumps(x) for x in [
+        _prompt(0), _bash(5, "b1", command), _result(905, "b1"), _asst(910)]) + "\n")
+    sp = cc.scan_speed(str(p), None, None, rules)
+    if gated:
+        assert sp["approval_wait"] == 900 and sp["approval_calls"] == 1 and sp["tool"] == 0
+        assert sp["responses"] == [10]  # the owner deciding is not the agent's response time
+    else:
+        assert sp["approval_wait"] == 0 and sp["tool"] == 900 and sp["tools"]["Bash"] == 900
+    assert sp["tool_calls"]["Bash"] == 1
+
+
+def test_the_report_shows_approval_waits_in_their_own_column(tmp_path):
+    root, tdir = _world(tmp_path, {"s1": [_call("u1", _ts(1), read=1000), _prompt(0),
+                                          _bash(5, "b1", "git push"), _result(605, "b1"), _asst(610)]})
+    (root / ".claude" / "settings.json").write_text(json.dumps({"permissions": {"ask": ["Bash(git push:*)"]}}))
+    text, _ = cc.report(str(root), str(tdir), None, None)
+    assert "waiting for approval" in text and "| 10m (1×) |" in text
+    assert "**Waiting for approval:** 1 Bash call(s)" in text

@@ -38,6 +38,11 @@ is added. Months later, "why did we even write this test?" must have an answer.
   (`PYTEST="<venv>/bin/python -m pytest"`); behind poetry/uv wrappers nothing can be reused. An
   owner "ship without tests" goes on record with
   `.claude/test-receipt.py waive --by owner --quote "…"` and stays open until a green gate run.
+- **Kit tests run when the kit changes.** `tests/unit/test_keel_*.py` test the KIT's tooling under
+  `.claude/`, not your product (field: the receipt tool's own tests were ~5 min of every gate). The
+  default `make test` skips them while that tooling — plus Makefile, `.gitignore`, test config and
+  the env — is byte-identical to their last green run, and says so; any change brings them back
+  (`/keel-update` always does). `make test KIT=1` forces them: the phase gate runs it.
 - **No network in tests.** `make test` loads `keel_netguard`: a non-loopback connect or DNS lookup
   fails the test even if the code swallowed the error and fell back. A test that needs the network
   says so with `@pytest.mark.network`.

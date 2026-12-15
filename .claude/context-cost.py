@@ -45,7 +45,10 @@ between consecutive timestamped lines, attributed to the line that ENDS it):
   - gap ending in a tool_result → TOOL time, per tool name (via tool_use id); capped at 1 h —
     EXCEPT tools that wait on a person (AskUserQuestion, ExitPlanMode): that gap is WAITING FOR
     THE HUMAN (field: 14 h of one orchestrator's "tool time" was its questions to the owner).
-    Not separable: a permission prompt the human answers before a Bash call runs counts as Bash
+    A Bash call matching a permission `ask` rule (settings.json — `git push` in the kit) is
+    WAITING FOR APPROVAL, not tool time: its gap is mostly the human deciding (field: one push
+    waited 2 h and read as 2 h of Bash). It includes that command's own run time — usually
+    seconds. Other permission prompts (an unlisted command in a prompting mode) stay inseparable
   - gap ending in a human prompt (`origin.kind == human`) or a typed built-in command →
     WAITING FOR THE HUMAN — not active
   - gap ending in a peer message / task notification, or in a Monitor result → WAITING FOR A WAKE
@@ -269,6 +272,47 @@ def _queued_prompt(o):
     return kind in (None, "human")
 
 
+def ask_rules(root):
+    """Bash `ask` rules from the project's settings → [(text, is_prefix)]. `Bash(git push:*)` and
+    `Bash(git push*)` are prefixes, `Bash(make deploy)` is exact; non-Bash rules are ignored."""
+    rules = []
+    for name in ("settings.json", "settings.local.json"):
+        try:
+            with open(os.path.join(root, ".claude", name), encoding="utf-8") as fh:
+                asks = (json.load(fh).get("permissions") or {}).get("ask") or []
+        except (OSError, ValueError, AttributeError):
+            continue
+        for r in asks:
+            m = re.match(r"^Bash\((.+)\)$", r.strip()) if isinstance(r, str) else None
+            if not m:
+                continue
+            body = m.group(1).strip()
+            if body.endswith(":*"):
+                rules.append((body[:-2].strip(), True))
+            elif body.endswith("*"):
+                rules.append((body[:-1].strip(), True))
+            else:
+                rules.append((body, False))
+    return rules
+
+
+_SEGMENT = re.compile(r"&&|\|\||;|\||\n")
+_ASSIGN = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+")
+
+
+def approval_gated(cmd, rules):
+    """Does any segment of a (compound) Bash command start with an `ask` rule?"""
+    if not rules or not isinstance(cmd, str):
+        return False
+    for seg in _SEGMENT.split(cmd):
+        seg = _ASSIGN.sub("", seg.strip())
+        for text, is_prefix in rules:
+            if seg == text or (is_prefix and seg.startswith(text)
+                               and (len(seg) == len(text) or not seg[len(text)].isalnum())):
+                return True
+    return False
+
+
 def _wait(sp, key, gap):
     """Book a wait, capped: a lane parked for days whose next prompt arrives booked ~116h as
     "waiting for the human" (field, 2026-12-11) — that was idleness, not a person being waited on."""
@@ -276,11 +320,13 @@ def _wait(sp, key, gap):
     sp["idle"] += max(0.0, gap - WAIT_CAP_S)
 
 
-def scan_speed(path, since, until):
-    """One transcript → wall-clock split (seconds). See SPEED in the module docstring."""
+def scan_speed(path, since, until, gated=()):
+    """One transcript → wall-clock split (seconds). See SPEED in the module docstring.
+    `gated` = ask_rules(root): Bash calls matching one book their gap as approval_wait."""
     sp = {"model": 0.0, "tool": 0.0, "idle": 0.0, "human_wait": 0.0, "wake_wait": 0.0,
+          "approval_wait": 0.0, "approval_calls": 0,
           "tools": defaultdict(float), "tool_calls": defaultdict(int), "prompts": 0, "responses": []}
-    names, seen = {}, set()
+    names, seen, gated_ids = {}, set(), set()
     st = {"prev": None, "prompt_at": None, "last_reply": None, "asked": 0.0}
 
     def close_turn():
@@ -336,6 +382,9 @@ def scan_speed(path, since, until):
                 for b in msg.get("content") or []:
                     if isinstance(b, dict) and b.get("type") == "tool_use":
                         names[b.get("id")] = b.get("name") or "?"
+                        if b.get("name") == "Bash" and approval_gated(
+                                (b.get("input") or {}).get("command"), gated):
+                            gated_ids.add(b.get("id"))
                 sp["model" if gap <= MODEL_IDLE_S else "idle"] += gap
                 st["last_reply"] = t
                 st["prev"] = t
@@ -353,6 +402,11 @@ def scan_speed(path, since, until):
                     _wait(sp, "human_wait", gap)
                     if st["prompt_at"] is not None:
                         st["asked"] += gap  # the human's answer is not the agent's response time
+                elif ids and ids[0] in gated_ids:
+                    _wait(sp, "approval_wait", gap)
+                    sp["approval_calls"] += 1
+                    if st["prompt_at"] is not None:
+                        st["asked"] += gap  # the human deciding is not the agent's response time
                 elif name in WAIT_TOOLS:
                     _wait(sp, "wake_wait", gap)
                     if st["prompt_at"] is not None:
@@ -384,10 +438,13 @@ def scan_speed(path, since, until):
 
 def merge_speed(rows):
     out = {"model": 0.0, "tool": 0.0, "idle": 0.0, "human_wait": 0.0, "wake_wait": 0.0,
+           "approval_wait": 0.0, "approval_calls": 0,
            "tools": defaultdict(float), "tool_calls": defaultdict(int), "prompts": 0, "responses": []}
     for r in rows:
         for key in ("model", "tool", "idle", "human_wait", "wake_wait", "prompts"):
             out[key] += r[key]
+        out["approval_wait"] += r.get("approval_wait", 0.0)
+        out["approval_calls"] += r.get("approval_calls", 0)
         out["responses"] += r["responses"]
         for n, v in r["tools"].items():
             out["tools"][n] += v
@@ -485,9 +542,9 @@ def speed_section(root, speed, sub_speed, since, until):
              "SPEED note). Active = model + tools; waiting is not active. Sub-agents run in parallel with "
              "their parent and are shown beside it, never added; in their rows a \"prompt\" is the task the "
              "parent handed over and its response time is how long the sub-agent took.\n",
-             "| agent | active | model | tools | top tools (time) | waiting for human | waiting for a wake "
-             "| prompts | response p50 / p90 |",
-             "|---|---|---|---|---|---|---|---|---|"]
+             "| agent | active | model | tools | top tools (time) | waiting for human | waiting for approval "
+             "| waiting for a wake | prompts | response p50 / p90 |",
+             "|---|---|---|---|---|---|---|---|---|---|"]
     for agent in sorted(set(speed) | set(sub_speed)):
         for label, rows in ((agent, speed.get(agent, [])), (f"{agent} ↳ sub-agents", sub_speed.get(agent, []))):
             a = merge_speed(rows)
@@ -498,9 +555,16 @@ def speed_section(root, speed, sub_speed, since, until):
             resp = a["responses"]
             lines.append(f"| {label} | {hm(act)} | {pct(a['model'], act):.0f}% | {pct(a['tool'], act):.0f}% | "
                          + (", ".join(f"{n} {hm(v)}" for n, v in top) or "—")
-                         + f" | {hm(a['human_wait'])} | {hm(a['wake_wait'])} | {a['prompts']} | "
+                         + f" | {hm(a['human_wait'])} | "
+                         + (f"{hm(a['approval_wait'])} ({a['approval_calls']}×)" if a["approval_calls"] else "—")
+                         + f" | {hm(a['wake_wait'])} | {a['prompts']} | "
                          + (f"{hm(med(resp))} / {hm(quantile(resp, .9))}" if resp else "—") + " |")
     allsp = merge_speed([r for rows in list(speed.values()) + list(sub_speed.values()) for r in rows])
+    if allsp["approval_calls"]:
+        lines.append("")
+        lines.append(f"**Waiting for approval:** {allsp['approval_calls']} Bash call(s) matching a permission "
+                     f"`ask` rule (settings.json) took {hm(allsp['approval_wait'])} — the human deciding, plus "
+                     "the command's own run time (usually seconds); not counted as tool time.")
     if allsp["tools"]:
         lines.append("")
         lines.append("**Tool time, all sessions incl. sub-agents:** " + " · ".join(
@@ -530,16 +594,17 @@ def report(root, tdir, since, until):
     subs = defaultdict(list)      # sub-agent runs, attributed to the parent session's agent
     speed = defaultdict(list)
     sub_speed = defaultdict(list)
+    gated = ask_rules(root)
     for f in files:
         sid = os.path.splitext(os.path.basename(f))[0]
         agent = ids.get(sid, "(no identity)")
         by_agent[agent].append(scan_session(f, since, until))
-        speed[agent].append(scan_speed(f, since, until))
+        speed[agent].append(scan_speed(f, since, until, gated))
         sub_files = glob.glob(os.path.join(tdir, sid, "subagents", "*.jsonl"))
         sub_files += glob.glob(os.path.join(tdir, sid, "subagents", "workflows", "*", "agent-*.jsonl"))
         for sf in sorted(sub_files):  # workflow journal.jsonl files carry no calls and are skipped
             subs[agent].append(scan_session(sf, since, until))
-            sub_speed[agent].append(scan_speed(sf, since, until))
+            sub_speed[agent].append(scan_speed(sf, since, until, gated))
 
     main_rows = [s for rows in by_agent.values() for s in rows]
     sub_rows = [s for rows in subs.values() for s in rows]
