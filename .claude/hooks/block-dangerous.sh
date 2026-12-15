@@ -7,9 +7,24 @@
 # Fail-open trade-off (documented): if python3 is missing or stdin isn't JSON, we allow with a stderr
 # note rather than blocking every Bash call — this hook is belt-and-suspenders on top of rules.md, and
 # a broken guard must not brick the session. The gitleaks pre-commit hook + CI are the backstops.
-# bash_input.py prints: line 1 = 1 when the call is a FOREGROUND wait loop (rule 5 — needs a real
-# parser: loop bodies, heredocs, quotes, `bash -c`), the rest = the command.
-parsed="$(python3 "$(dirname "$0")/bash_input.py" 2>/dev/null)" \
+# Line 1 = 1 when the call is a FOREGROUND wait loop (rule 5, parsed by bash_input.py), the rest =
+# the command. Rules 1-4 depend ONLY on the json parse: a missing/broken helper, or one that
+# overruns 2 s, answers rule 5 "no" — it never switches the other rules off.
+parsed="$(python3 -c 'import sys, json
+t = json.load(sys.stdin).get("tool_input", {})
+c = t.get("command", "") or ""
+w = "0"
+try:
+    import signal
+    signal.signal(signal.SIGALRM, lambda *a: (_ for _ in ()).throw(TimeoutError()))
+    signal.alarm(2)
+    sys.path.insert(0, sys.argv[1])
+    import bash_input
+    w = "1" if bash_input.wait_loop(c, bool(t.get("run_in_background"))) else "0"
+    signal.alarm(0)
+except BaseException:
+    w = "0"
+print(w); print(c)' "$(dirname "$0")" 2>/dev/null)" \
   || echo "block-dangerous.sh: could not parse hook input — allowing (check python3)" >&2
 waitloop="${parsed%%$'\n'*}"
 cmd="${parsed#*$'\n'}"

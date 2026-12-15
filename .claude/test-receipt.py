@@ -981,6 +981,9 @@ def kit_fingerprint(root, env_fp):
             linked, tok = True, "link:" + os.readlink(p)
         elif kind == "name":
             tok = "present" if os.path.lexists(p) else "missing"
+        elif (SECRET_FILE.search(os.path.basename(rel)) and os.path.isfile(p)
+              and os.path.basename(rel) != ".env.example"):
+            tok = secret_token(root, p)  # the stamp is a file on disk: never a plain hash of a secret
         elif os.path.isfile(p):
             try:
                 tok = _file_digest(p)

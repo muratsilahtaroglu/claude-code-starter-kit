@@ -7,7 +7,9 @@
 FOREGROUND wait-loop rule — one-line and multi-line `until/while … sleep` blocked, a heredoc BODY,
 a short boot poll and every background call allowed, the background flag never hides another rule;
 the sleep must be in THE LOOP'S OWN body (not after it, not in quotes), a loop ended by `&` passes,
-`bash <<EOF` / `bash -lc` / `then while` / nested loops block ·
+`bash <<EOF` / `bash -lc` / `then while` / nested loops block; do/done count only in command
+position and a sleep in the CONDITION counts; a 100 KB command parses in well under 5 s and rule 1
+still blocks it; a missing, raising or hanging helper switches off rule 5 ONLY ·
 owner-guard · reground TASKS parsing + repo invariants · the workspace-trust check that names
 allow rules withheld until the trust dialog is accepted, silent when trusted, when there are no
 allow rules, or when the config is unreadable · the review-DECAY check: an old delivery is named
@@ -84,7 +86,9 @@ found the assigner on 3 items until the mid-line spelling was matched (then 87).
 recorder and the network guard (the cases a review would otherwise RE-RUN for). KIT TESTS: the
 default selection skips `test_keel_*` while the kit tooling (non-ignored `.claude/`, Makefile,
 .gitignore, test config, conftest, the kit tests, env) is unchanged since their green run, and
-includes them on any change of each kind; ritual state (`.claude/last-audit`) is not tooling; a red
+includes them on any change of each kind (a new project test file and a README edit too, named in
+the output; a symlinked kit path always includes them; a secret-named file is keyed by salted HMAC,
+never a plain hash, in the stamp); ritual state (`.claude/last-audit`) is not tooling; a red
 run never stamps; `KIT=1` and an explicit selection are never narrowed; a skip-mode gate settles a waiver. Inputs: uncommitted
 and untracked files, ignored local config under `+config`, symlink targets, nested repos, files the
 command names (never option DIRECTORIES), no crash on unreadable files. READ SET (the open class):

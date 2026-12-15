@@ -296,7 +296,7 @@ def ask_rules(root):
     return rules
 
 
-_SEGMENT = re.compile(r"&&|\|\||;|\||\n|\$\(|[(){}`]")
+_SEGMENT = re.compile(r"&&|\|\||;|\||&|\n|\$\(|[(){}`<>]")
 _QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 # leading VAR=x assignments and wrappers that still run the command (with their -flags)
 _LEAD = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+|(?:sudo|env|time|nohup|command|exec)(?:\s+-\S+)*\s+)+")
@@ -311,7 +311,7 @@ def approval_gated(cmd, rules):
     for seg in _SEGMENT.split(_QUOTED.sub("''", cmd)):
         seg = re.sub(r"\s+", " ", _LEAD.sub("", seg.strip()))
         for text, is_prefix in rules:
-            if seg == text or (is_prefix and seg.startswith(text + " ")):
+            if seg == text or (is_prefix and seg.startswith(text + " ")):  # `git push-foo` is not it
                 return True
     return False
 

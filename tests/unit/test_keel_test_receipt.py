@@ -823,6 +823,18 @@ def test_a_frozen_run_decides_on_the_tree_it_will_test(repo, tmp_path):
     assert kit["state"] == "included" and tr.KIT_IGNORE not in raw
 
 
+def test_the_kit_stamp_never_holds_a_plain_hash_of_a_secret_named_file(repo):
+    import hashlib
+    _kit_repo(repo)
+    (repo / ".claude" / "credentials.json").write_text("hunter2\n")
+    assert _run(repo).returncode == 0
+    stamp = (repo / ".git" / "keel" / "test-receipts" / "kit-green.json").read_text()
+    assert hashlib.sha256(b"hunter2\n").hexdigest() not in stamp and "hunter2" not in stamp
+    assert '"secret-hmac:' in stamp
+    (repo / ".claude" / "credentials.json").write_text("hunter3\n")  # still keyed by content
+    assert b".claude/credentials.json" in _run(repo).stdout
+
+
 def test_the_kits_makefile_passes_kit_to_both_run_and_check():
     mk = open(os.path.join(ROOT, "Makefile"), encoding="utf-8").read()
     assert mk.count("$(if $(KIT),--kit always)") == 2

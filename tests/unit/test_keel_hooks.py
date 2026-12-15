@@ -26,6 +26,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -191,6 +192,12 @@ WAIT_LOOP_CASES = [
     (BLOCK, "! while pgrep x; do sleep 9; done"),
     (BLOCK, "until test -f a && test -f b; do sleep 05; done"),
     (BLOCK, "while :; do\n  for i in 1 2; do echo $i; done\n  sleep 30\ndone"),  # nested loop, sleep in the outer body
+    # review round 2: do/done count only in command position; the condition counts; `done &` is bg
+    (BLOCK, "while true; do echo done; sleep 20; done"),
+    (BLOCK, "while true; do x=$(echo do); sleep 20; done"),
+    (BLOCK, "while sleep 10; do test -f x && break; done"),
+    (ALLOW, "until test -f x; do sleep 20; done & sleep 1; echo hi"),
+    (ALLOW, "until test -f x; do sleep 20; done >/dev/null 2>&1 & disown"),
     (ALLOW, "until curl -sf localhost:8000/health; do sleep 1; done"),  # a short boot poll
     (ALLOW, "while read -r f; do wc -l \"$f\"; done < list.txt"),        # a loop, no sleep
     (ALLOW, "sleep 30 && make test"),                                     # no loop (the harness owns plain sleeps)
@@ -208,6 +215,37 @@ def test_a_foreground_wait_loop_is_blocked_and_a_background_one_is_not(expected,
         assert "run_in_background" in out and "notification" in out and "Monitor" in out
         bg = {"tool_name": "Bash", "tool_input": {"command": cmd, "run_in_background": True}}
         assert run_hook("block-dangerous.sh", bg, tmp_path)[0] == ALLOW
+
+
+def test_a_huge_command_is_parsed_fast_and_rule_1_still_blocks(tmp_path):
+    # review round 2: a lazy heredoc prefix made the parse quadratic — 50 KB took 23 s, 100 KB
+    # outlived a 60 s timeout, i.e. rules 1-4 hung behind rule 5
+    for cmd in ("rm -rf / ; echo " + "x" * 100000, "cat <<E\n" + "y" * 60000,
+                "echo " + "<<E " * 20000, "while true; do " + "a " * 30000 + "sleep 20; done"):
+        t0 = time.time()
+        rc, _ = run_hook("block-dangerous.sh", bash_call(cmd), tmp_path)
+        assert time.time() - t0 < 5, cmd[:30]
+    assert rc in (ALLOW, BLOCK)
+    rc, _ = run_hook("block-dangerous.sh", bash_call("rm -rf / ; echo " + "x" * 100000), tmp_path)
+    assert rc == BLOCK
+
+
+def test_rules_1_to_4_never_depend_on_the_wait_loop_helper(tmp_path):
+    # review round 2: with the parse IN the helper, a missing helper switched every rule off
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    shutil.copy(str(HOOKS / "block-dangerous.sh"), str(hooks / "block-dangerous.sh"))
+    for helper in (None, "raise RuntimeError('broken')\n", "def wait_loop(c, b):\n    while True: pass\n"):
+        if helper is not None:
+            (hooks / "bash_input.py").write_text(helper)
+        t0 = time.time()
+        proc = subprocess.run(["bash", str(hooks / "block-dangerous.sh")], input=json.dumps(bash_call("rm -rf /")),
+                              capture_output=True, text=True, cwd=str(tmp_path))
+        assert proc.returncode == BLOCK and time.time() - t0 < 10, helper
+        loop = bash_call("until test -f x; do sleep 20; done")
+        proc = subprocess.run(["bash", str(hooks / "block-dangerous.sh")], input=json.dumps(loop),
+                              capture_output=True, text=True, cwd=str(tmp_path))
+        assert proc.returncode == ALLOW  # rule 5 fails open, alone
 
 
 def test_the_background_flag_never_hides_the_other_rules(tmp_path):

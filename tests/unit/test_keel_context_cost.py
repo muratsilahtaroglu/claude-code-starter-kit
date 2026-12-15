@@ -406,6 +406,8 @@ def _bash(sec, tool_id, command):
     ("time nohup git push origin main", True),
     ("cd repo && (git push)", True),
     ("git\tpush origin", True),
+    ("git push&", True),                          # round 2: a lone & and a redirect end the prefix
+    ("git push>log 2>&1", True),
 ])
 def test_an_ask_rule_bash_call_is_waiting_for_approval_not_tool_time(tmp_path, command, gated):
     # field: one `git add … && git push` waited 2 h for the owner and read as 2 h of Bash
