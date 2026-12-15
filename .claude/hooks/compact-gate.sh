@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # PreCompact hook, matcher "manual" — the ENFORCEMENT the warning lacked: block a manual /compact
-# while the disk is stale (tree changed this session but HANDOVER.md untouched), with "run
-# /keel-compact first". Exit 2 = block (per current docs, "Exit code 2 behavior": PreCompact blocks
+# while the disk is stale (THIS session changed the tree but its surface is untouched), with "write
+# it down first". Exit 2 = block (per current docs, "Exit code 2 behavior": PreCompact blocks
 # compaction); on older CLIs exit 2 only showed stderr — so this degrades to a loud warning, never
 # breaks. Auto-compact is NEVER blocked (a blocked auto-compact could wedge a full-context session):
 # the matcher restricts us to manual, and a payload check backstops CLIs that ignore the matcher.
@@ -23,24 +23,48 @@ if [ -f "$DIR/.claude/compact-force" ]; then rm -f "$DIR/.claude/compact-force";
 printf '%s' "$payload" | grep -qi 'keel-force' && exit 0
 
 git -C "$DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 0
-# Dirty check — telemetry must never trigger the gate: exclude .claude/ritual-log (normally
-# git-ignored anyway; this guards projects that skipped the .gitignore hunk) and the
-# regenerable stats report it feeds.
-changed="$(git -C "$DIR" status --porcelain 2>/dev/null | grep -vE '\.claude/ritual-log|reports/ritual-stats\.md|^\?\? reports/$')"
-[ -z "$changed" ] && exit 0                                            # clean tree → nothing unsaved
-# HANDOVER.md modified in the working tree → the ritual ran (or is running) → fresh enough.
-[ -n "$(git -C "$DIR" status --porcelain -- HANDOVER.md 2>/dev/null)" ] && exit 0
-# HANDOVER committed as the most recent history touching it AND that commit is FRESH (≤30 min):
-# covers "/keel-handover → approved commit → compact right after". The freshness bound matters —
-# without it, any session starting from a handover-carrying commit (the normal end-of-session
-# shape) would have behind=0 forever and the gate would never close.
-last=$(git -C "$DIR" log -1 --format=%H -- HANDOVER.md 2>/dev/null)
-if [ -n "$last" ]; then
-  behind=$(git -C "$DIR" rev-list --count "${last}..HEAD" 2>/dev/null || echo 0)
-  age=$(( $(date +%s) - $(git -C "$DIR" log -1 --format=%ct -- HANDOVER.md 2>/dev/null || echo 0) ))
-  [ "${behind:-0}" -eq 0 ] && [ "$age" -le 1800 ] && exit 0
+
+# Whose surface: the ROLE decides (rules §10.42, same logic as pre-compact-snapshot.sh). A WORKER
+# never writes HANDOVER, so blocking it with "run /keel-compact" named a remedy it may not use —
+# field: two workers blocked, both forced through within seconds. Its surface is its own board.
+sid="$(printf '%s' "$payload" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+ag=""
+[ -n "$sid" ] && [ -f "$DIR/.claude/agent-team-sessions" ] \
+  && ag="$(grep -m1 "^${sid} " "$DIR/.claude/agent-team-sessions" 2>/dev/null | awk '{print $2}')"
+surface="HANDOVER.md"
+if [ -n "$ag" ] && grep -q '^Role: worker' "$DIR/.claude/agents/team-${ag}.md" 2>/dev/null; then
+  surface="reports/team/${ag}/board.md"
 fi
 
-echo "$(date '+%F %T') compact-gate BLOCK: stale manual /compact" >> "$DIR/.claude/ritual-log" 2>/dev/null || true
-echo "[keel] /compact BLOCKED: the tree changed this session but HANDOVER.md was not updated — the summary would be the only record of this session. Run /keel-compact (refreshes HANDOVER/LESSONS/TASKS/PLAN, then hands you back to /compact). Emergency bypass: '/compact keel-force' or 'touch .claude/compact-force' then /compact." >&2
+# What THIS session changed, against the baseline the SessionStart hook recorded (session_tree.py):
+# a team tree is never clean, so "tree dirty?" blocked sessions that had changed nothing. A surface
+# committed since the baseline counts as touched.
+verdict="$(python3 "$(dirname "$0")/session_tree.py" check "$DIR" "$sid" "$surface" "$ag" 2>/dev/null)"
+case "$verdict" in
+  quiet) exit 0 ;;
+  stale) ;;
+  *) # nobase (the session predates its baseline, or no python): the old dirty-tree test.
+    # Telemetry must never trigger the gate: exclude .claude/ritual-log (normally git-ignored
+    # anyway; this guards projects that skipped the .gitignore hunk) and the stats report it feeds.
+    changed="$(git -C "$DIR" status --porcelain 2>/dev/null | grep -vE '\.claude/ritual-log|reports/ritual-stats\.md|^\?\? reports/$')"
+    [ -z "$changed" ] && exit 0                                          # clean tree → nothing unsaved
+    # Surface modified in the working tree → the ritual ran (or is running) → fresh enough.
+    [ -n "$(git -C "$DIR" status --porcelain -- "$surface" 2>/dev/null)" ] && exit 0
+    # Surface committed as the most recent history touching it AND that commit is FRESH (≤30 min):
+    # covers "write it → approved commit → compact right after". The freshness bound matters —
+    # without it, any session starting from a surface-carrying commit would pass forever.
+    last=$(git -C "$DIR" log -1 --format=%H -- "$surface" 2>/dev/null)
+    if [ -n "$last" ]; then
+      behind=$(git -C "$DIR" rev-list --count "${last}..HEAD" 2>/dev/null || echo 0)
+      age=$(( $(date +%s) - $(git -C "$DIR" log -1 --format=%ct -- "$surface" 2>/dev/null || echo 0) ))
+      [ "${behind:-0}" -eq 0 ] && [ "$age" -le 1800 ] && exit 0
+    fi ;;
+esac
+
+echo "$(date '+%F %T') compact-gate BLOCK${ag:+ @$ag}: stale manual /compact" >> "$DIR/.claude/ritual-log" 2>/dev/null || true
+if [ "$surface" = "HANDOVER.md" ]; then
+  echo "[keel] /compact BLOCKED: this session changed the tree but HANDOVER.md was not updated — the summary would be the only record of this session. Run /keel-compact (refreshes HANDOVER/LESSONS/TASKS/PLAN, then hands you back to /compact). Emergency bypass: '/compact keel-force' or 'touch .claude/compact-force' then /compact." >&2
+else
+  echo "[keel] /compact BLOCKED: this session changed the tree but ${surface} was not updated — write what you did and why there, then /compact again. Rituals are the orchestrator's (rules §10.42): do not run /keel-compact or /keel-handover. Emergency bypass: '/compact keel-force' or 'touch .claude/compact-force' then /compact." >&2
+fi
 exit 2

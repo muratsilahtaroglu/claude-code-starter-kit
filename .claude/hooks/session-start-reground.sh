@@ -21,6 +21,13 @@ section() { # $1 = file · $2 = heading alternation, e.g. 'Now' or 'Now|Review'
 payload="$(cat 2>/dev/null || true)"
 source="$(printf '%s' "$payload" | sed -n 's/.*"source"[[:space:]]*:[[:space:]]*"\([a-zA-Z]*\)".*/\1/p')"
 
+# Session baseline (session_tree.py): what the tree looked like when THIS session started, so the Stop
+# nudge, the manual-compact gate and the STALE-DISK marker judge this session's work, not a team
+# tree that is never clean. Written once per session id (a compact/resume keeps the first one);
+# silent and non-fatal — without it those hooks fall back to the old dirty-tree test.
+bl_sid="$(printf '%s' "$payload" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+[ -n "$bl_sid" ] && python3 "$(dirname "$0")/session_tree.py" baseline "$DIR" "$bl_sid" >/dev/null 2>&1
+
 case "$source" in
   compact|resume|clear)
     echo "[keel] Context was reset ($source) — re-read HANDOVER.md (TOP block = current state), LESSONS.md, TASKS.md '## Now', and PLAN.md (current focus) to recover state before continuing; resume from a '## Now' item (or run /keel-continue: it does this actively and ends in one of resume / take the next assigned item / idle)."

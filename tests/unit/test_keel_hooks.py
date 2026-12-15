@@ -959,7 +959,7 @@ def test_a_worker_s_stale_disk_marker_is_settled_on_its_board_never_on_handover(
     p = _team_mem_project(tmp_path)
     stamp = (datetime.datetime.now() - datetime.timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
     (p / ".claude" / "ritual-log").write_text(
-        stamp + " compact auto STALE-DISK @bob: tree dirty, reports/team/bob/board.md untouched\n")
+        stamp + " compact auto STALE-DISK @bob: session changed the tree, reports/team/bob/board.md untouched\n")
     _, out = run_hook("session-start-reground.sh", {"source": "compact", "session_id": "sid-lead"}, p)
     assert "STALE-DISK debt" not in out, "a worker's marker is not the orchestrator's debt"
     _, out = run_hook("session-start-reground.sh", {"source": "compact", "session_id": "sid-bob"}, p)
@@ -981,8 +981,8 @@ def test_pre_compact_tags_the_marker_and_uses_the_worker_s_board(tmp_path):
     run_hook("pre-compact-snapshot.sh", {"trigger": "auto", "session_id": "sid-bob"}, p)
     run_hook("pre-compact-snapshot.sh", {"trigger": "auto", "session_id": "sid-lead"}, p)
     log = (p / ".claude" / "ritual-log").read_text()
-    assert "STALE-DISK @bob: tree dirty, reports/team/bob/board.md untouched" in log
-    assert "STALE-DISK @lead: tree dirty, HANDOVER.md untouched" in log
+    assert "STALE-DISK @bob: session changed the tree, reports/team/bob/board.md untouched" in log
+    assert "STALE-DISK @lead: session changed the tree, HANDOVER.md untouched" in log
 
 
 def test_an_inline_comment_in_keel_caps_is_not_read_as_digits(tmp_path):
@@ -1472,3 +1472,155 @@ def test_agent_memory_leading_zeros_keep_the_value(tmp_path):
 def test_agent_memory_empty_cap_value_keeps_the_default(tmp_path, val):
     proj = _team(tmp_path, caps=f"AGENT_MEMORY={val}\n")
     assert "WK1_LESSON" in _am(proj, AM_WK1)[1]
+
+
+# --------------------------------------------------------------------------
+# Session baseline — the Stop nudge, the manual-compact gate and STALE-DISK judge
+# THIS session's work, not a team tree that is never clean (session_tree.py).
+# Field: 686 "nudge handover" lines in one log (60-190 a day) over a 524-entry
+# dirty tree; two workers blocked by the gate with a remedy §10.42 forbids them;
+# HANDOVER committed at 09:42 reported "untouched" at the 09:47 compact.
+# --------------------------------------------------------------------------
+
+def _commit(p, *paths, msg="c"):
+    git("-c", "user.name=t", "-c", "user.email=t@e", "add", *paths, cwd=p)
+    git("-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", msg, cwd=p)
+
+
+def _session_project(tmp_path, old_dirt=40):
+    """A team repo whose tree is dirty before any session starts."""
+    p = _team_mem_project(tmp_path)
+    git("init", "-q", cwd=p)
+    (p / "tracked.py").write_text("a = 1\n")
+    _commit(p, "HANDOVER.md", "tracked.py", msg="base")
+    (p / "tracked.py").write_text("a = 2\n")                       # someone's old modification
+    for i in range(old_dirt):                                       # weeks-old untracked files
+        (p / f"old_{i}.txt").write_text("x\n")
+    return p
+
+
+def _start(p, sid):
+    run_hook("session-start-reground.sh", {"source": "startup", "session_id": sid}, p)
+
+
+def _stop(p, sid):
+    return run_hook("handover-reminder.sh", {"hook_event_name": "Stop", "session_id": sid}, p)[1]
+
+
+def _gate(p, sid):
+    return run_hook("compact-gate.sh", {"trigger": "manual", "session_id": sid}, p)
+
+
+def _stale_lines(p):
+    log = p / ".claude" / "ritual-log"
+    return [l for l in log.read_text().splitlines() if "STALE-DISK" in l] if log.exists() else []
+
+
+def test_a_session_that_changed_nothing_is_never_nudged_on_an_old_dirty_tree(tmp_path):
+    p = _session_project(tmp_path)
+    _start(p, "sid-lead")
+    assert "systemMessage" not in _stop(p, "sid-lead")
+    assert _gate(p, "sid-lead")[0] == ALLOW
+    run_hook("pre-compact-snapshot.sh", {"trigger": "auto", "session_id": "sid-lead"}, p)
+    assert _stale_lines(p) == []
+
+
+def test_a_session_that_changed_work_is_nudged_and_gated_until_handover_moves(tmp_path):
+    p = _session_project(tmp_path)
+    _start(p, "sid-lead")
+    (p / "work.py").write_text("x = 1\n")
+    assert "HANDOVER.md was not updated" in _stop(p, "sid-lead")
+    rc, out = _gate(p, "sid-lead")
+    assert rc == BLOCK and "Run /keel-compact" in out
+    (p / "HANDOVER.md").write_text("# HANDOVER\n- (a) did work\n")
+    assert "systemMessage" not in _stop(p, "sid-lead")
+    assert _gate(p, "sid-lead")[0] == ALLOW
+
+
+def test_a_handover_committed_in_this_session_counts_as_updated(tmp_path):
+    """The 09:42 commit / 09:47 compact case: clean in the tree is not untouched."""
+    p = _session_project(tmp_path)
+    _start(p, "sid-lead")
+    (p / "work.py").write_text("x = 1\n")
+    (p / "HANDOVER.md").write_text("# HANDOVER\n- (a) did work\n")
+    _commit(p, "HANDOVER.md", msg="handover")
+    assert "systemMessage" not in _stop(p, "sid-lead")
+    assert _gate(p, "sid-lead")[0] == ALLOW
+    run_hook("pre-compact-snapshot.sh", {"trigger": "manual", "session_id": "sid-lead"}, p)
+    assert _stale_lines(p) == []
+
+
+def test_work_edited_and_committed_inside_the_session_still_counts(tmp_path):
+    p = _session_project(tmp_path)
+    _start(p, "sid-lead")
+    (p / "work.py").write_text("x = 1\n")
+    _commit(p, "work.py", msg="work")            # clean again: only the commit range shows it
+    assert "HANDOVER.md was not updated" in _stop(p, "sid-lead")
+    assert _gate(p, "sid-lead")[0] == BLOCK
+
+
+def test_a_worker_is_gated_on_its_board_and_never_told_to_run_a_ritual(tmp_path):
+    p = _session_project(tmp_path)
+    _start(p, "sid-bob")
+    (p / "work.py").write_text("x = 1\n")
+    out = _stop(p, "sid-bob")
+    assert "reports/team/bob/board.md was not updated" in out and "/keel-handover before" not in out
+    rc, out = _gate(p, "sid-bob")
+    assert rc == BLOCK and "reports/team/bob/board.md" in out and "Run /keel-compact" not in out
+    assert "compact-gate BLOCK @bob" in (p / ".claude" / "ritual-log").read_text()
+    board = p / "reports" / "team" / "bob" / "board.md"
+    board.parent.mkdir(parents=True)
+    board.write_text("# bob\n- did work\n")
+    assert "systemMessage" not in _stop(p, "sid-bob")
+    assert _gate(p, "sid-bob")[0] == ALLOW
+
+
+def test_the_orchestrator_ignores_other_agents_folders_and_scratch_but_not_its_own(tmp_path):
+    p = _session_project(tmp_path)
+    _start(p, "sid-lead")
+    bob = p / "reports" / "team" / "bob"
+    bob.mkdir(parents=True)
+    (bob / "board.md").write_text("# bob\n")                 # a worker wrote in the shared tree
+    (p / "scratch").mkdir()
+    (p / "scratch" / "probe.txt").write_text("evidence\n")
+    assert "systemMessage" not in _stop(p, "sid-lead")
+    assert _gate(p, "sid-lead")[0] == ALLOW
+    lead = p / "reports" / "team" / "lead"
+    lead.mkdir(parents=True)
+    (lead / "note.md").write_text("mine\n")
+    assert "HANDOVER.md was not updated" in _stop(p, "sid-lead")
+
+
+def test_another_worker_s_folder_is_not_a_worker_s_own_work(tmp_path):
+    p = _session_project(tmp_path)
+    _start(p, "sid-bob")
+    (p / "reports" / "team" / "lead").mkdir(parents=True)
+    (p / "reports" / "team" / "lead" / "x.md").write_text("orch\n")
+    assert "systemMessage" not in _stop(p, "sid-bob")
+
+
+def test_the_baseline_is_written_once_per_session_and_a_compact_keeps_it(tmp_path):
+    p = _session_project(tmp_path)
+    _start(p, "sid-lead")
+    (p / "work.py").write_text("x = 1\n")
+    run_hook("session-start-reground.sh", {"source": "compact", "session_id": "sid-lead"}, p)
+    assert "HANDOVER.md was not updated" in _stop(p, "sid-lead"), "the compact reset the baseline"
+
+
+def test_no_baseline_falls_back_to_the_dirty_tree_test(tmp_path):
+    p = _session_project(tmp_path)                 # no _start: the session predates the hook
+    (p / "later.py").write_text("y = 1\n")
+    _commit(p, "later.py", msg="later")           # HANDOVER's commit is no longer the newest
+    assert "HANDOVER.md was not updated" in _stop(p, "sid-lead")
+    assert _gate(p, "sid-lead")[0] == BLOCK
+
+
+def test_the_baseline_lives_in_the_git_dir_and_never_dirties_the_tree(tmp_path):
+    p = _session_project(tmp_path, old_dirt=0)
+    before = subprocess.run(["git", "-C", str(p), "status", "--porcelain"],
+                            capture_output=True, text=True).stdout
+    _start(p, "sid-lead")
+    after = subprocess.run(["git", "-C", str(p), "status", "--porcelain"],
+                           capture_output=True, text=True).stdout
+    assert before == after
+    assert list((p / ".git" / "keel" / "session-tree").glob("*.json"))

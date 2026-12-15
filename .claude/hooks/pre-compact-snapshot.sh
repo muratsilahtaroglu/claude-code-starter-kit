@@ -39,15 +39,24 @@ surface="HANDOVER.md"
 if [ -n "$ag" ] && grep -q '^Role: worker' "$DIR/.claude/agents/team-${ag}.md" 2>/dev/null; then
   surface="reports/team/${ag}/board.md"
 fi
+# Judged against THIS session's baseline (session_tree.py, recorded at SessionStart): a team tree is
+# never clean, and "surface not dirty" read a surface COMMITTED minutes earlier as "untouched" (field:
+# HANDOVER committed 09:42, STALE-DISK at the 09:47 compact). No baseline → the old dirty-tree test.
+stale=0
 if git -C "$DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  changed=$(git -C "$DIR" status --porcelain 2>/dev/null)
-  if [ -n "$changed" ] && [ -z "$(git -C "$DIR" status --porcelain -- "$surface" 2>/dev/null)" ]; then
+  case "$(python3 "$(dirname "$0")/session_tree.py" check "$DIR" "$sid" "$surface" "$ag" 2>/dev/null)" in
+    stale) stale=1 ;;
+    quiet) ;;
+    *) [ -n "$(git -C "$DIR" status --porcelain 2>/dev/null)" ] \
+         && [ -z "$(git -C "$DIR" status --porcelain -- "$surface" 2>/dev/null)" ] && stale=1 ;;
+  esac
+  if [ "$stale" -eq 1 ]; then
     # DURABLE marker first: the systemMessage below dies with the context it warns, so an AUTO
     # compaction would otherwise leave NO record that this boundary was crossed without a handover
     # block (field case: a fix committed at 07:41, auto-compact at 07:43, its WHY reached disk at
     # 07:53 only because a ritual happened to run). The SessionStart hook reads this line back.
     trig=$(printf '%s' "$payload" | grep -o '"trigger"[[:space:]]*:[[:space:]]*"[a-z]*"' | grep -o '[a-z]*"$' | tr -d '"')
-    echo "$(date '+%F %T') compact ${trig:-?} STALE-DISK${ag:+ @$ag}: tree dirty, ${surface} untouched" >> "$DIR/.claude/ritual-log" 2>/dev/null || true
+    echo "$(date '+%F %T') compact ${trig:-?} STALE-DISK${ag:+ @$ag}: session changed the tree, ${surface} untouched" >> "$DIR/.claude/ritual-log" 2>/dev/null || true
     if [ "$surface" = "HANDOVER.md" ]; then
       nxt="Next time run /keel-compact"
     else
