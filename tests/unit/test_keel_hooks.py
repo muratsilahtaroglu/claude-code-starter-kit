@@ -230,6 +230,20 @@ def test_a_huge_command_is_parsed_fast_and_rule_1_still_blocks(tmp_path):
     assert rc == BLOCK
 
 
+def test_the_wait_loop_parse_itself_is_linear():
+    # the hook's 2 s alarm hides a slow parse (rule 5 just goes silent) — so time the helper itself
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("bash_input_t", str(HOOKS / "bash_input.py"))
+    bi = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bi)
+    for cmd in ("echo " + "x" * 19000, "cat <<E\n" + "y" * 19000, "echo " + "<<E " * 4700,
+                "while true; do " + "a " * 9000 + "sleep 20; done"):
+        t0 = time.time()
+        bi.wait_loop(cmd)
+        assert time.time() - t0 < 0.5, cmd[:20]
+    assert bi.wait_loop("while true; do " + "a " * 9000 + "sleep 20; done")
+
+
 def test_rules_1_to_4_never_depend_on_the_wait_loop_helper(tmp_path):
     # review round 2: with the parse IN the helper, a missing helper switched every rule off
     hooks = tmp_path / "hooks"
