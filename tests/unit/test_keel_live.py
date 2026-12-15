@@ -448,3 +448,100 @@ def test_server_bounds_a_lying_content_length():
 @pytest.mark.parametrize("reserved", [[8035], ["8035"], 8035, "8035"])
 def test_reserved_ports_in_any_spelling(tmp_path, reserved):
     assert server.serve(str(tmp_path), 8035, str(tmp_path / "s.json"), "en", reserved=reserved) == 1
+
+
+# --- second review --------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("pw,fw", [("shows «.5»", "shows 0.5"), ("shows «(ok)»", "shows not(ok)"),
+                                   ("shows «OK»", "OK_button missing")])
+def test_literal_edges_that_are_not_letters_still_match(pw, fw):
+    with pytest.raises(Exception, match="also appears"):
+        live.LiveRound.model_validate(_draft(tests=[_test(pass_when=pw, fail_when=fw)]))
+
+
+@pytest.mark.parametrize("kw", [{"title": "​"}, {"steps": [{"do": "​"}]},
+                                {"item_refs": ["  "]}])
+def test_invisible_only_fields_are_blank(kw):
+    with pytest.raises(Exception, match="blank"):
+        live.LiveRound.model_validate(_draft(tests=[_test(**kw)]))
+
+
+def test_blank_precondition_and_invisible_observation_are_refused():
+    with pytest.raises(Exception, match="blank"):
+        live.LiveRound.model_validate(_draft(preconditions=["ok", " "]))
+    with pytest.raises(Exception):
+        live.Verdict(round="CT-1215-1", test="CT-1215-1-T1", verdict="fail", observed="​")
+
+
+def test_typed_text_is_stored_as_typed(proj):
+    live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    rec = live.append_verdict(str(proj), live.Verdict(
+        round="CT-1215-1", test="CT-1215-1-T1", verdict="fail", observed="1x",
+        comment="\n  indented code\n"))
+    assert rec["comment"] == "\n  indented code\n"
+
+
+def test_nel_is_escaped_too(proj):
+    live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    live.append_verdict(str(proj), live.Verdict(round="CT-1215-1", test="CT-1215-1-T1",
+                                                verdict="fail", observed="a\x85b"))
+    raw = (proj / "reports" / "live" / "2026-12-15_CT-1215-1" / "verdicts.jsonl").read_text()
+    assert len(raw.splitlines()) == 1
+
+
+def test_a_round_written_under_older_rules_stays_readable_and_markable(proj):
+    """Rounds are frozen: a rule tightened later must not orphan them (only `new` is strict)."""
+    live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    f = proj / "reports" / "live" / "2026-12-15_CT-1215-1" / "round.json"
+    r = json.loads(f.read_text())
+    r["tests"][0].update(fail_when=".", chat_name="a\tb", pass_when='"x"', void_when='"x" too')
+    f.write_text(json.dumps(r))
+    snap = live.snapshot(str(proj))
+    assert snap["errors"] == [] and snap["rounds"][0]["round"]["id"] == "CT-1215-1"
+    live.append_verdict(str(proj), live.Verdict(round="CT-1215-1", test="CT-1215-1-T1",
+                                                verdict="pass"))
+
+
+def test_ambiguous_ids_are_reported_by_every_reader(proj, capsys):
+    live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    src = proj / "reports" / "live" / "2026-12-15_CT-1215-1"
+    dup = proj / "reports" / "live" / "2027-12-15_CT-1215-1"
+    dup.mkdir()
+    (dup / "round.json").write_text((src / "round.json").read_text())
+    assert any("ambiguous" in e["error"] for e in live.snapshot(str(proj))["errors"])
+    assert live.main(["--root", str(proj), "status", "CT-1215-1"]) == 1
+    draft = proj / "d.json"
+    draft.write_text(json.dumps(_draft(parent="CT-1215-1")))
+    assert live.main(["--root", str(proj), "new", str(draft), "--author", "a"]) == 1
+    assert "ambiguous" in capsys.readouterr().err
+
+
+def test_rounds_sort_numerically(proj):
+    for _ in range(11):
+        live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    ids = [r["round"]["id"] for r in live.snapshot(str(proj))["rounds"]]
+    assert ids[:3] == ["CT-1215-11", "CT-1215-10", "CT-1215-9"]
+
+
+def test_remarking_a_marked_test_does_not_run_freshness(proj, tmp_path):
+    live.new_round(str(proj), _draft(tests=[_test(), _test(id="T2")]), "a", today="2026-12-15")
+    live.append_verdict(str(proj), live.Verdict(round="CT-1215-1", test="CT-1215-1-T1",
+                                                verdict="pass"))
+    marker = tmp_path / "ran"
+    script = tmp_path / "fresh.py"
+    script.write_text("import sys\nopen(%r, 'a').write('x')\n" % str(marker))
+    _cfg(proj, live_freshness=[sys.executable, str(script)])
+    live.append_verdict(str(proj), live.Verdict(round="CT-1215-1", test="CT-1215-1-T1",
+                                                verdict="fail", observed="1x"))
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("reserved", ["8035, 8139", [8035.0], ["8139 8035"]])
+def test_reserved_ports_lists_in_one_string(tmp_path, reserved):
+    assert server.serve(str(tmp_path), 8035, str(tmp_path / "s.json"), "en", reserved=reserved) == 1
+
+
+@pytest.mark.parametrize("reserved", [["web"], "80x", [8035.5], [70000]])
+def test_unreadable_reserved_ports_fail_closed(tmp_path, reserved, capsys):
+    assert server.serve(str(tmp_path), 18999, str(tmp_path / "s.json"), "en", reserved=reserved) == 1
+    assert "unreadable" in capsys.readouterr().out

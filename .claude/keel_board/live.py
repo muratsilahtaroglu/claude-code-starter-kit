@@ -43,7 +43,8 @@ import tempfile
 import unicodedata
 from typing import Dict, List, Literal, Optional  # noqa: UP035 — runtime-evaluated, 3.8-safe
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator,
+                      model_validator)
 
 LIVE_DIR = os.path.join("reports", "live")
 ROUND_ID = re.compile(r"^CT-(\d{4})-(\d+)$")
@@ -64,7 +65,24 @@ def norm(s: str) -> str:
 
 def _contains(hay: str, needle: str) -> bool:
     """`needle` as a whole token run inside `hay` — «OK» is not inside "broken"."""
-    return bool(re.search(r"(?<!\w)" + re.escape(needle) + r"(?!\w)", hay))
+    pre = r"(?<![^\W_])" if re.match(r"[^\W_]", needle) else ""
+    post = r"(?![^\W_])" if re.search(r"[^\W_]$", needle) else ""
+    return bool(re.search(pre + re.escape(needle) + post, hay))
+
+
+def _lenient(info: Optional[ValidationInfo]) -> bool:
+    """Reading a round that is ALREADY written: authoring rules tightened later must not make a
+    frozen round unreadable — only the structure is checked then (`new` checks everything)."""
+    return bool(info is not None and info.context and info.context.get("lenient"))
+
+
+READ = {"lenient": True}
+
+
+def _filled(v: str, what: str) -> str:
+    if not norm(v):
+        raise ValueError("%s is blank" % what)
+    return v
 
 
 def _clean_line(v: Optional[str], what: str) -> Optional[str]:
@@ -83,19 +101,24 @@ def _clean_line(v: Optional[str], what: str) -> Optional[str]:
 
 
 class _M(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    model_config = ConfigDict(extra="forbid")
 
 
 class Step(_M):
-    do: str = Field(..., min_length=1, description="what the owner does, in plain words")
+    do: str = Field(..., description="what the owner does, in plain words")
     type_text: Optional[str] = Field(None, description="the exact text the owner types: one line, "
                                      "no «» │ or backticks — the page copies it verbatim")
     look: str = Field("", description="where to look on screen")
 
     @field_validator("type_text")
     @classmethod
-    def _one_clean_line(cls, v):
-        return _clean_line(v, "type_text")
+    def _one_clean_line(cls, v, info: ValidationInfo):
+        return v if _lenient(info) else _clean_line(v, "type_text")
+
+    @field_validator("do")
+    @classmethod
+    def _do(cls, v, info: ValidationInfo):
+        return v if _lenient(info) else _filled(v, "do")
 
 
 class Rehearsal(_M):
@@ -114,9 +137,9 @@ class Rehearsal(_M):
 
 class LiveTest(_M):
     id: str = Field(..., description="'T1' in a draft; '<round id>-T1' once written")
-    title: str = Field(..., min_length=1)
+    title: str
     chat_name: Optional[str] = None
-    why: str = Field(..., min_length=1, description="the item and what was wrong — why this is being tested")
+    why: str = Field(..., description="the item and what was wrong — why this is being tested")
     item_refs: List[str] = Field(default_factory=list)
     steps: List[Step] = Field(..., min_length=1)
     pass_when: str = Field(..., description="✅ what the owner SEES when it works (quote literals «…»)")
@@ -126,11 +149,25 @@ class LiveTest(_M):
 
     @field_validator("chat_name")
     @classmethod
-    def _chat_line(cls, v):
+    def _chat_line(cls, v, info: ValidationInfo):
+        if _lenient(info):
+            return v
         return _clean_line(v, "chat_name") if v else None
 
+    @field_validator("title", "why")
+    @classmethod
+    def _texts(cls, v, info: ValidationInfo):
+        return v if _lenient(info) else _filled(v, info.field_name)
+
+    @field_validator("item_refs")
+    @classmethod
+    def _refs(cls, v, info: ValidationInfo):
+        return v if _lenient(info) else [_filled(x, "item_refs entry").strip() for x in v]
+
     @model_validator(mode="after")
-    def _checks(self):
+    def _checks(self, info: ValidationInfo):
+        if _lenient(info):
+            return self
         if len(re.findall(r"\w", norm(self.fail_when))) < 2:
             raise ValueError("%s: fail_when names nothing to see — an owner step must be able to "
                              "FAIL" % self.id)
@@ -155,14 +192,24 @@ class LiveRound(_M):
     schema_version: Literal[1] = 1
     id: str = Field("", description="CT-MMDD-n — allocated by `new`; leave empty in a draft")
     date: str = Field("", description="YYYY-MM-DD — `new` fills today when empty")
-    title: str = Field(..., min_length=1)
-    what: str = Field(..., min_length=1, description="what this round tests — one paragraph")
+    title: str
+    what: str = Field(..., description="what this round tests — one paragraph")
     author: str = ""
     serving_commit: str = Field("", description="the commit the server under test runs")
     est_minutes: int = Field(..., ge=1, le=600)
     preconditions: List[str] = Field(default_factory=list)
     parent: Optional[str] = Field(None, description="the round this one re-runs or corrects")
     tests: List[LiveTest] = Field(..., min_length=1)
+
+    @field_validator("title", "what")
+    @classmethod
+    def _texts(cls, v, info: ValidationInfo):
+        return v if _lenient(info) else _filled(v, info.field_name)
+
+    @field_validator("preconditions")
+    @classmethod
+    def _pre(cls, v, info: ValidationInfo):
+        return v if _lenient(info) else [_filled(x, "a precondition") for x in v]
 
     @model_validator(mode="after")
     def _ids(self):
@@ -195,7 +242,7 @@ class Verdict(_M):
         pre = self.test.startswith("pre:")
         if pre != (self.verdict in ("checked", "unchecked")):
             raise ValueError("a precondition takes checked/unchecked, a test pass/fail/void/skip")
-        if self.verdict in ("fail", "void") and not self.observed.strip():
+        if self.verdict in ("fail", "void") and not norm(self.observed):
             raise ValueError("fail / void need what you saw on screen (observed)")
         if self.verdict == "skip" and not re.fullmatch(r"\S{1,40}", self.reason.strip()):
             raise ValueError("skip needs a one-word reason")
@@ -283,10 +330,11 @@ def _allocate(root: str, date: str) -> (str, str):
     mmdd = date[5:7] + date[8:10]
     lr = live_root(root)
     os.makedirs(lr, exist_ok=True)
-    lock = os.open(lr, os.O_RDONLY)          # lock the folder itself: no lock file to commit
+    lock = None
     try:
-        try:
-            import fcntl
+        try:   # lock the folder itself (no lock file to commit); POSIX only — Windows cannot open a
+            import fcntl          # directory, and keeps the per-name mkdir guard alone
+            lock = os.open(lr, os.O_RDONLY)
             fcntl.flock(lock, fcntl.LOCK_EX)
         except (ImportError, OSError):
             pass
@@ -307,7 +355,8 @@ def _allocate(root: str, date: str) -> (str, str):
             except FileExistsError:
                 n += 1
     finally:
-        os.close(lock)                       # closing the fd releases the flock
+        if lock is not None:
+            os.close(lock)                   # closing the fd releases the flock
     raise RuntimeError("could not allocate a round id")
 
 
@@ -398,7 +447,7 @@ def _load_rounds(root: str):
     for name in round_dirs(root):
         try:
             with open(os.path.join(live_root(root), name, "round.json"), encoding="utf-8") as fh:
-                good.append((name, LiveRound.model_validate_json(fh.read())))
+                good.append((name, LiveRound.model_validate_json(fh.read(), context=READ)))
         except (ValidationError, ValueError, OSError) as exc:
             errors.append({"dir": name, "error": str(exc)[:400]})
     return good, errors
@@ -431,15 +480,16 @@ def append_verdict(root: str, v: Verdict) -> dict:
     d = find_dir(root, v.round)
     if not d:
         raise LookupError("no round %s" % v.round)
-    rnd = LiveRound.model_validate_json(open(os.path.join(d, "round.json"), encoding="utf-8").read())
+    with open(os.path.join(d, "round.json"), encoding="utf-8") as fh:
+        rnd = LiveRound.model_validate_json(fh.read(), context=READ)
     ids = {t.id for t in rnd.tests} | {"pre:%d" % i for i in range(len(rnd.preconditions))}
     if v.test not in ids:
         raise LookupError("no test %s in %s" % (v.test, v.round))
     cfg = load_cfg(root)
-    if not v.test.startswith("pre:"):
+    latest = _latest(read_verdicts(os.path.join(d, "verdicts.jsonl")))
+    if not v.test.startswith("pre:") and latest.get(v.test, {}).get("verdict") not in VERDICTS:
         good, _ = _load_rounds(root)
         children = [r.id for _, r in good if r.parent == v.round]
-        latest = _latest(read_verdicts(os.path.join(d, "verdicts.jsonl")))
         if v.test in stale_ids(root, cfg, os.path.join(d, "round.json"), rnd, latest, children):
             # the page greys it out; the server refuses it too (an old tab, a script)
             raise StaleTest("%s is stale — re-run in a newer round or re-delivered; mark the "
@@ -448,9 +498,10 @@ def append_verdict(root: str, v: Verdict) -> dict:
     rec = v.model_copy(update={"at": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
                                "by": owner_tag(root), "serving_commit": head,
                                "serving_dirty": dirty}).model_dump()
-    # U+2028/2029 are line breaks to str.splitlines(): escape them so one record stays one line
+    # U+0085/2028/2029 are line breaks to str.splitlines() (not to this module's reader): escape
+    # them so any line-based tool sees one record per line
     line = (json.dumps(rec, ensure_ascii=False).replace("\u2028", "\\u2028")
-            .replace("\u2029", "\\u2029") + "\n")
+            .replace("\u2029", "\\u2029").replace("\x85", "\\u0085") + "\n")
     with open(os.path.join(d, "verdicts.jsonl"), "a", encoding="utf-8") as fh:
         try:
             import fcntl
@@ -486,6 +537,13 @@ def snapshot(root: str) -> dict:
                        "verdicts": read_verdicts(os.path.join(live_root(root), name,
                                                               "verdicts.jsonl"))})
     by_id = {r["round"]["id"]: r for r in rounds}
+    seen: Dict[str, List[str]] = {}
+    for r in rounds:
+        seen.setdefault(r["round"]["id"], []).append(r["dir"])
+    for rid, dirs in seen.items():
+        if len(dirs) > 1:   # a hand-made copy: the page cannot tell them apart — say so
+            errors.append({"dir": ", ".join(dirs), "error": "round id %s is ambiguous — marks on "
+                           "it are refused until one folder is removed" % rid})
     for r in rounds:
         rnd = r["round"]
         latest = _latest(r["verdicts"])
@@ -505,10 +563,11 @@ def snapshot(root: str) -> dict:
         r["state"] = ("open" if counts["open"] else
                       "stale" if counts["stale"] == len(rnd["tests"]) else "done")
         r["parent_known"] = bool(rnd.get("parent") in by_id) if rnd.get("parent") else None
-    opened = sorted((r for r in rounds if r["state"] == "open"),
-                    key=lambda r: (r["round"]["date"], r["round"]["id"]), reverse=True)
-    done = sorted((r for r in rounds if r["state"] != "open"),
-                  key=lambda r: (r["round"]["date"], r["round"]["id"]), reverse=True)
+    def order(r):
+        m = ROUND_ID.match(r["round"]["id"])
+        return (r["round"]["date"], int(m.group(2)) if m else 0)
+    opened = sorted((r for r in rounds if r["state"] == "open"), key=order, reverse=True)
+    done = sorted((r for r in rounds if r["state"] != "open"), key=order, reverse=True)
     return {"now_commit": head, "now_dirty": dirty, "rounds": opened + done, "errors": errors}
 
 
@@ -541,7 +600,7 @@ def main(argv=None) -> int:
             with open(a.draft, encoding="utf-8") as fh:
                 draft = json.load(fh)
             path = new_round(root, draft, a.author)
-        except (ValidationError, ValueError, PermissionError, OSError) as exc:
+        except (ValidationError, ValueError, PermissionError, OSError, LookupError) as exc:
             print("[keel] round NOT written — %s" % exc, file=sys.stderr)
             return 1
         print("[keel] live round → %s" % os.path.relpath(path, root))
@@ -556,7 +615,12 @@ def main(argv=None) -> int:
         for e in snap["errors"]:
             print("[keel] unreadable round %s: %s" % (e["dir"], e["error"]), file=sys.stderr)
         return 0
-    r = next((x for x in snap["rounds"] if x["round"]["id"] == a.round), None)
+    hits = [x for x in snap["rounds"] if x["round"]["id"] == a.round]
+    if len(hits) > 1:
+        print("[keel] round id %s is ambiguous: %s" % (a.round, ", ".join(x["dir"] for x in hits)),
+              file=sys.stderr)
+        return 1
+    r = hits[0] if hits else None
     if not r:
         print("[keel] no round %s" % a.round, file=sys.stderr)
         return 1

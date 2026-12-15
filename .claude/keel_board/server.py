@@ -28,6 +28,7 @@ import re
 import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Optional
 from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -194,22 +195,34 @@ def make_handler(root: str, cache: SnapshotCache, port: int, lang: str, token: s
     return Handler
 
 
-def _ports(reserved) -> set:
-    """`reserved_ports` as written by a person: a list, one number, numeric strings."""
+def _ports(reserved) -> Optional[set]:
+    """`reserved_ports` as written by a person: a list, one number, "8035, 8139", 8035.0.
+    None = something unreadable is in it — the caller refuses to start (fail closed)."""
     if reserved is None or reserved == "":
         return set()
     items = reserved if isinstance(reserved, (list, tuple, set)) else [reserved]
     out = set()
     for x in items:
-        try:
-            out.add(int(str(x).strip()))
-        except ValueError:
-            print("[keel] reserved_ports: %r is not a port number — ignored" % (x,))
+        for tok in re.split(r"[,;\s]+", str(x).strip()):
+            if not tok:
+                continue
+            try:
+                f = float(tok)
+            except ValueError:
+                return None
+            if f != int(f) or not 0 < f < 65536:
+                return None
+            out.add(int(f))
     return out
 
 
 def serve(root: str, port: int, snapshot: str, lang: str, reserved=()):
-    if port in _ports(reserved):
+    ports = _ports(reserved)
+    if ports is None:
+        print("[keel] reserved_ports in .claude/keel-board.json is unreadable (%r) — not starting; "
+              "write a list of port numbers" % (reserved,))
+        return 1
+    if port in ports:
         print("[keel] port %d is in reserved_ports (.claude/keel-board.json) — pick another: --port N"
               % port)
         return 1
