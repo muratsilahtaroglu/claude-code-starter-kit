@@ -1,50 +1,42 @@
 #!/usr/bin/env python3
-"""What changed in the working tree SINCE THIS SESSION STARTED — and was the role's surface touched?
+"""What did THIS session change — and was the role's surface updated?
 
-Used by handover-reminder.sh (Stop) and compact-gate.sh (PreCompact, manual). Both used to ask
-"is the tree dirty and HANDOVER untouched?" — on a team repo the tree is NEVER clean (field: 524
-and 1074 entries that sit there for weeks), so the nudge fired on every turn (686 times in one
-project's log, 60-190 a day) and the gate blocked sessions that had changed nothing. The question
-that matters is per SESSION: did THIS session change anything, and did it write it down?
+Used by handover-reminder.sh (Stop), compact-gate.sh (PreCompact, manual) and pre-compact-snapshot.sh
+(STALE-DISK). They used to ask "is the tree dirty and HANDOVER not?" — a team tree is NEVER clean
+(field: 524 and 1074 entries sitting for weeks), so the nudge fired on every turn (686 times in one
+log, 60-190 a day), the gate blocked sessions that had changed nothing, and workers were told to run
+rituals rules §10.42 forbids them.
 
-  baseline <dir> <session_id>          record HEAD + a size:mtime stamp of every `git status -uall`
-                                       entry, once per session id (never overwritten: a compact or
-                                       resume keeps the original start point)
-  check <dir> <session_id> <surface> [agent]
-                                       print ONE word:
-                                         quiet   nothing changed since the baseline, or the surface
-                                                 changed along with it
-                                         stale   something changed, the surface did not
-                                         nobase  no baseline for this session (it started before
-                                                 the hook existed, or no session id) -> callers
-                                                 fall back to the old dirty-tree test
+  baseline <dir> <sid> [transcript]          once per session id, never overwritten (a compact or
+                                             resume keeps the original start)
+  check <dir> <sid> <surface> [agent] [transcript]
+                                             prints ONE word:
+                                               quiet   no work by this session, or its surface changed
+                                               stale   work, and the surface did not change
+                                               nobase  cannot judge -> callers use the old dirty-tree test
 
-What never counts as this session's work: another TEAM agent's folder `reports/team/<other>/**` (a
-name from `.claude/agent-team-sessions` or a `team-<name>.md` charter — sessions share the main tree;
-the orchestrator's real signal for those is the reground hook's "worker boards changed since TASKS.md
-moved"), and — when the surface is HANDOVER — `scratch/**` (lane evidence, never a HANDOVER reason).
+WORK = (a) project paths whose `git status -uall` stamp (size:mtime:ctime) differs from the baseline
+— uncommitted writes, whoever's tool made them — plus (b) what THIS session's own transcript records:
+files it wrote with Edit/Write/MultiEdit/NotebookEdit, and Bash calls that write git history here
+(`git commit|revert|cherry-pick|am|rebase`). (b) is the authorship record: three review rounds tried
+to infer "whose commit?" from git (commit range, then HEAD reflog) and each closed one hole and opened
+another — a pull read as work, an expired reflog entry hid a commit, a branch round-trip, a revert
+(rules §10.39: 3rd FAIL of a class reopens the approach). The transcript is read INCREMENTALLY from
+the byte offset the last check stopped at (a session transcript reaches tens of MB). No transcript
+(old CLI, unreadable file) -> any HEAD move counts as work: conservative, a pull then nudges.
 
-"Surface touched" = its CONTENT differs from the baseline's (a sha256 taken at session start for
-HANDOVER.md and every `reports/team/*/board.md`). Not "dirty", not "in a commit": a HANDOVER committed
-5 min before a manual compact read "untouched" to the dirty-tree test (field), and a commit range
-cannot say WHOSE commit it was (an orchestrator committing a worker's OLD board made the worker's
-new work look written down — review finding).
+Not counted: another TEAM agent's `reports/team/<other>/**` except its `memory.md` (the
+orchestrator's to write); `scratch/**` when the surface is HANDOVER; what the hooks write.
+SURFACE updated = its CONTENT differs from the sha256 taken at baseline (HANDOVER.md and every
+`reports/team/*/board.md`): not "dirty", not "in a commit" — neither says whose change it was.
 
-Paths are PROJECT-relative: a project in a subdirectory of its git repo (monorepo, adopt mode) is
-read with git's prefix stripped and files stat'ed from the repo top. Stamps are size:mtime:ctime —
-ctime cannot be restored by `touch -r`/`cp -p`, so a same-size edit is still seen.
-
-The store lives under the git dir (`<git-dir>/keel/session-tree/`), so it never dirties the tree
-and each worktree has its own. Commits count as work only when MADE in this worktree
-during the session (HEAD reflog entries `commit*` added since the baseline) — a pull, merge, checkout
-or reset moves HEAD without being this session's work. Falls back to `nobase` when: no baseline (or
-an older-schema one) · HEAD moved with no new reflog entry (reflog off/expired) · more than MAX_ENTRIES status entries (a huge untracked tree would cost
-seconds per turn — measured 1.1 s at 100k files).
-Known limits — sessions sharing ONE worktree share its writes, BOTH ways: another session's edits
-read as "changed" here (noise), and another session updating HANDOVER reads as "touched" here (a
-false quiet); a `git pull` that changes HANDOVER also reads as touched (the old rule had the same
-hole, for 30 min). Edits inside a submodule whose entry was already dirty are not seen.
-Stdlib only; any failure prints `nobase` (the caller's old behaviour), never a traceback.
+Paths are PROJECT-relative (a project in a repo subdirectory works). Store: `<git-dir>/keel/
+session-tree/` — never dirties the tree, one per worktree. nobase when: no baseline or an older-schema
+one · more than MAX_ENTRIES status entries (a huge untracked tree cost 1.1 s per turn).
+Known limits: a subagent's own transcript is not read (its uncommitted writes still show in (a)); a
+`git commit` that failed still counts (annoying, never unsafe); sessions sharing ONE worktree see each
+other's uncommitted writes as work, and another session's HANDOVER edit as this one's update; a pull
+that changes HANDOVER reads as an update. Stdlib only; any failure prints `nobase`, never a traceback.
 """
 import hashlib
 import json
@@ -61,8 +53,15 @@ IGNORED = re.compile(r"^(\.claude/(ritual-log|snapshots/|agent-team-sessions|com
                      r"|reports/ritual-stats\.md)")
 KEEP_DAYS = 30
 MAX_ENTRIES = int(os.environ.get("KEEL_SESSION_TREE_MAX", "20000"))
-SURFACES = re.compile(r"^(HANDOVER\.md|reports/team/[^/]+/board\.md)$")
 SAFE_SID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+WRITE_TOOLS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path",
+               "NotebookEdit": "notebook_path"}
+# A Bash call that writes git HISTORY in a repo: global options (-C <dir>, -c k=v, --no-pager…) may sit
+# between `git` and the verb. pull/merge/checkout/reset/stash are NOT work — they move HEAD to
+# someone else's content.
+HISTORY = re.compile(r"(?:^|[;&|(`\s])git((?:\s+(?:-C\s+\S+|-c\s+\S+|--[\w-]+(?:=\S+)?))*)"
+                     r"\s+(commit|revert|cherry-pick|am|rebase)\b")
+DASH_C = re.compile(r"-C\s+(\S+)")
 
 
 def _git(root, *args):
@@ -145,90 +144,6 @@ def _path(root, sid):
     return os.path.join(st, hashlib.sha256(sid.encode()).hexdigest()[:24] + ".json")
 
 
-def baseline(root, sid):
-    p = _path(root, sid)
-    if not p or os.path.exists(p):
-        return
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    tmp = p + ".%d.tmp" % os.getpid()
-    try:
-        rec = {"head": _head(root), "reflog_n": len(_reflog(root)), "at": time.time(),
-               "entries": _entries(root),
-               "surfaces": _surfaces(root)}
-    except _TooMany:
-        rec = {"too_many": True, "at": time.time()}
-    with open(tmp, "w") as fh:
-        json.dump(rec, fh)
-    os.replace(tmp, p)
-    cut = time.time() - KEEP_DAYS * 86400
-    for f in os.listdir(os.path.dirname(p)):
-        fp = os.path.join(os.path.dirname(p), f)
-        try:
-            if os.path.getmtime(fp) < cut:
-                os.remove(fp)
-        except OSError:
-            pass
-
-
-def _load(root, sid):
-    p = _path(root, sid)
-    if not p or not os.path.exists(p):
-        return None
-    with open(p) as fh:
-        base = json.load(fh)
-    # A baseline from an older schema cannot judge a surface or a commit -> nobase.
-    return None if base.get("too_many") or "reflog_n" not in base else base
-
-
-def changed(root, sid, base=None):
-    """Project paths changed since this session's baseline, or None when it cannot be judged."""
-    base = base or _load(root, sid)
-    if base is None:
-        return None
-    try:
-        now = _entries(root)
-    except _TooMany:
-        return None
-    was = base.get("entries", {})
-    out = {k for k in set(now) | set(was) if now.get(k) != was.get(k)}
-    head = _head(root)
-    if head != base.get("head", ""):
-        mine = _own_commits(root, base.get("reflog_n", 0))
-        if mine is None:
-            return None
-        out |= mine
-    return {k for k in out if not IGNORED.match(k)}
-
-
-EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-
-
-def _reflog(root):
-    return _git(root, "reflog", "--format=%H%x09%gs", "HEAD").decode(
-        "utf-8", "replace").splitlines()
-
-
-def _own_commits(root, base_n):
-    """Paths in commits MADE in this worktree since the baseline — from the HEAD reflog, so a `git pull`,
-    a merge, a checkout or a reset moves HEAD without counting as work (review finding: a session
-    that only pulled teammates' commits was blocked). Edited AND committed inside the session is
-    clean at both ends, so only these commits show it. None = cannot tell (no reflog entry at all)."""
-    log = _reflog(root)
-    new = len(log) - base_n                     # newest first: the first `new` lines are this session's
-    if new <= 0:                                # HEAD moved yet no new entry (reflog off/expired)
-        return None
-    out = set()
-    for ln in log[:new]:
-        sha, _, subj = ln.partition("\t")
-        if not subj.startswith("commit"):          # commit / (amend) / (merge) / (initial)
-            continue
-        parent = _git(root, "rev-parse", "-q", "--verify", sha + "^1").decode().strip() or EMPTY_TREE
-        names = _git(root, "-c", "core.quotepath=off", "diff", "--name-only", "-z", "--relative",
-                     parent, sha)
-        out |= {n.decode("utf-8", "surrogateescape") for n in names.split(b"\0") if n}
-    return out
-
-
 TEAM_DIR = re.compile(r"^reports/team/([^/]+)/")
 
 
@@ -254,17 +169,134 @@ def _not_mine(path, agent, surface, team):
     return surface == "HANDOVER.md" and path.startswith("scratch/")
 
 
-def check(root, sid, surface, agent=""):
-    base = _load(root, sid)
-    ch = changed(root, sid, base)
+
+
+def _inside(path, root):
+    try:
+        rel = os.path.relpath(os.path.realpath(path), os.path.realpath(root))
+    except ValueError:                       # another drive (Windows)
+        return None
+    return None if rel == ".." or rel.startswith(".." + os.sep) else rel.replace(os.sep, "/")
+
+
+def _size(fp):
+    try:
+        return os.path.getsize(fp)
+    except OSError:
+        return None
+
+
+def _scan(root, transcript, offset):
+    """New tool calls of THIS session after `offset`: (written project paths, wrote history?, new offset)."""
+    paths, history = set(), False
+    with open(transcript, "rb") as fh:
+        fh.seek(offset)
+        data = fh.read()
+    end = data.rfind(b"\n") + 1               # only complete lines; a half-written one waits
+    for raw in data[:end].splitlines():
+        if b'"tool_use"' not in raw:
+            continue
+        try:
+            rec = json.loads(raw)
+        except ValueError:
+            continue
+        cwd = rec.get("cwd") or root
+        content = (rec.get("message") or {}).get("content")
+        for blk in content if isinstance(content, list) else ():
+            if not isinstance(blk, dict) or blk.get("type") != "tool_use":
+                continue
+            inp = blk.get("input") or {}
+            name = blk.get("name")
+            if name in WRITE_TOOLS and isinstance(inp.get(WRITE_TOOLS[name]), str):
+                rel = _inside(os.path.join(cwd, inp[WRITE_TOOLS[name]]), root)
+                if rel is not None:
+                    paths.add(rel)
+            elif name == "Bash" and isinstance(inp.get("command"), str):
+                for m in HISTORY.finditer(inp["command"]):
+                    target = DASH_C.search(m.group(1) or "")
+                    where = os.path.join(cwd, target.group(1)) if target else cwd
+                    # `git -C <elsewhere> commit` is another repo's history, not this project's.
+                    if _inside(where, root) is not None or _inside(root, where) is not None:
+                        history = True
+    return paths, history, offset + end
+
+
+def baseline(root, sid, transcript=""):
+    p = _path(root, sid)
+    if not p or os.path.exists(p):
+        return
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    try:
+        rec = {"schema": 3, "head": _head(root), "at": time.time(), "entries": _entries(root),
+               "surfaces": _surfaces(root), "transcript": transcript or "",
+               "offset": _size(transcript) if transcript else None, "paths": [], "history": False}
+    except _TooMany:
+        rec = {"schema": 3, "too_many": True, "at": time.time()}
+    _save(p, rec)
+    cut = time.time() - KEEP_DAYS * 86400
+    for f in os.listdir(os.path.dirname(p)):
+        fp = os.path.join(os.path.dirname(p), f)
+        try:
+            if os.path.getmtime(fp) < cut:
+                os.remove(fp)
+        except OSError:
+            pass
+
+
+def _save(p, rec):
+    tmp = p + ".%d.tmp" % os.getpid()
+    with open(tmp, "w") as fh:
+        json.dump(rec, fh)
+    os.replace(tmp, p)
+
+
+def _work(root, sid, transcript):
+    """This session's work as project paths (+ "<history>" for a commit-like call), or None."""
+    p = _path(root, sid)
+    if not p or not os.path.exists(p):
+        return None
+    with open(p) as fh:
+        base = json.load(fh)
+    if base.get("schema") != 3 or base.get("too_many"):
+        return None
+    try:
+        now = _entries(root)
+    except _TooMany:
+        return None
+    was = base.get("entries", {})
+    out = {k for k in set(now) | set(was) if now.get(k) != was.get(k)}
+    tr = transcript or base.get("transcript") or ""
+    size = _size(tr) if tr else None
+    if size is not None and base.get("offset") is not None and size >= base["offset"]:
+        paths, history, off = _scan(root, tr, base["offset"])
+        if paths or history or off != base["offset"]:
+            base["paths"] = sorted(set(base.get("paths", [])) | paths)
+            base["history"] = base.get("history", False) or history
+            base["offset"] = off
+            base["transcript"] = tr
+            _save(p, base)
+        out |= set(base["paths"])
+        if base["history"]:
+            out.add("<history>")
+    elif _head(root) != base.get("head", ""):
+        out.add("<history>")              # no readable transcript: any HEAD move is (maybe) work
+    return {k for k in out if not IGNORED.match(k)}
+
+
+def check(root, sid, surface, agent="", transcript=""):
+    p = _path(root, sid)
+    base = None
+    if p and os.path.exists(p):
+        with open(p) as fh:
+            base = json.load(fh)
+    ch = _work(root, sid, transcript)
     if ch is None:
         return "nobase"
     team = _team_names(root)
     work = {k for k in ch if k != surface and not _not_mine(k, agent, surface, team)}
     if not work:
         return "quiet"
-    was = base.get("surfaces", {}).get(surface, "absent")
-    if _sha(os.path.join(root, surface)) != was:
+    if _sha(os.path.join(root, surface)) != base.get("surfaces", {}).get(surface, "absent"):
         return "quiet"
     return "stale"
 
@@ -272,10 +304,11 @@ def check(root, sid, surface, agent=""):
 def main(argv):
     try:
         if len(argv) >= 3 and argv[0] == "baseline":
-            baseline(argv[1], argv[2])
+            baseline(argv[1], argv[2], argv[3] if len(argv) > 3 else "")
             return 0
         if len(argv) >= 4 and argv[0] == "check":
-            print(check(argv[1], argv[2], argv[3], argv[4] if len(argv) > 4 else ""))
+            print(check(argv[1], argv[2], argv[3], argv[4] if len(argv) > 4 else "",
+                        argv[5] if len(argv) > 5 else ""))
             return 0
     except Exception:
         pass

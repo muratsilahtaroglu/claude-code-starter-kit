@@ -1499,16 +1499,35 @@ def _session_project(tmp_path, old_dirt=40):
     return p
 
 
+def _tr(p):
+    """The session transcript lives OUTSIDE the project tree (as Claude Code's does)."""
+    return p / ".git" / "transcript.jsonl"
+
+
+def _payload(p, **kw):
+    if _tr(p).exists():
+        kw["transcript_path"] = str(_tr(p))
+    return kw
+
+
+def _tool(p, name, cwd=None, **inp):
+    """Append one assistant tool call to the transcript, in Claude Code's JSONL shape."""
+    rec = {"type": "assistant", "cwd": str(cwd or p),
+           "message": {"content": [{"type": "tool_use", "name": name, "input": inp}]}}
+    with open(_tr(p), "a") as fh:
+        fh.write(json.dumps(rec) + "\n")
+
+
 def _start(p, sid):
-    run_hook("session-start-reground.sh", {"source": "startup", "session_id": sid}, p)
+    run_hook("session-start-reground.sh", _payload(p, source="startup", session_id=sid), p)
 
 
 def _stop(p, sid):
-    return run_hook("handover-reminder.sh", {"hook_event_name": "Stop", "session_id": sid}, p)[1]
+    return run_hook("handover-reminder.sh", _payload(p, hook_event_name="Stop", session_id=sid), p)[1]
 
 
 def _gate(p, sid):
-    return run_hook("compact-gate.sh", {"trigger": "manual", "session_id": sid}, p)
+    return run_hook("compact-gate.sh", _payload(p, trigger="manual", session_id=sid), p)
 
 
 def _stale_lines(p):
@@ -1671,8 +1690,9 @@ def test_a_same_size_edit_with_its_mtime_restored_is_still_seen(tmp_path):
 
 
 def _check(p, sid, surface="HANDOVER.md", agent=""):
+    tr = str(_tr(p)) if _tr(p).exists() else ""
     return subprocess.run(["python3", str(HOOKS / "session_tree.py"), "check", str(p), sid, surface,
-                           agent], capture_output=True, text=True).stdout.strip()
+                           agent, tr], capture_output=True, text=True).stdout.strip()
 
 
 def test_work_committed_after_the_baseline_head_vanished_still_counts(tmp_path):
@@ -1695,7 +1715,9 @@ def test_pulling_teammates_commits_is_not_this_session_s_work(tmp_path):
     (p / "mate.py").write_text("y\n")
     _commit(p, "mate.py", msg="teammate")
     git("checkout", "-q", "-", cwd=p)
+    _tr(p).write_text("")
     _start(p, "sid-lead")
+    _tool(p, "Bash", command="git merge --ff-only mate")
     git("merge", "-q", "--ff-only", "mate", cwd=p)
     assert _check(p, "sid-lead") == "quiet"
     assert _gate(p, "sid-lead")[0] == ALLOW
@@ -1730,7 +1752,7 @@ def test_a_baseline_from_an_older_schema_falls_back(tmp_path):
     _start(p, "sid-lead")
     store = next((p / ".git" / "keel" / "session-tree").glob("*.json"))
     rec = json.loads(store.read_text())
-    del rec["reflog_n"]
+    del rec["schema"]
     store.write_text(json.dumps(rec))
     assert _check(p, "sid-lead") == "nobase"
 
@@ -1775,3 +1797,112 @@ def test_a_rename_in_the_session_is_work(tmp_path):
     _start(p, "sid-lead")
     git("mv", "tracked.py", "moved.py", cwd=p)
     assert "HANDOVER.md was not updated" in _stop(p, "sid-lead")
+
+
+# Authorship from the session's OWN transcript (round 3 reopened the approach: three rounds of
+# inferring "whose commit?" from git each opened a new hole — rules §10.39).
+
+def _tr_project(tmp_path):
+    p = _session_project(tmp_path, old_dirt=0)
+    git("checkout", "-q", "--", "tracked.py", cwd=p)
+    _tr(p).write_text('{"type":"user","message":{"content":"earlier, before the session"}}\n')
+    _tool(p, "Edit", file_path=str(p / "before.py"))           # BEFORE the baseline: not counted
+    return p
+
+
+def test_a_file_edited_and_committed_by_this_session_is_work(tmp_path):
+    p = _tr_project(tmp_path)
+    _start(p, "sid-lead")
+    assert _check(p, "sid-lead") == "quiet", "a tool call from before the baseline was counted"
+    (p / "w.py").write_text("x\n")
+    _tool(p, "Write", file_path=str(p / "w.py"), content="x")
+    _commit(p, "w.py", msg="w")
+    assert _check(p, "sid-lead") == "stale"
+    assert _gate(p, "sid-lead")[0] == BLOCK
+
+
+@pytest.mark.parametrize("cmd", [
+    "git commit -qam 'fix'",
+    "cd sub && git -c user.name=x commit -m y",
+    "git --no-pager revert HEAD",
+    "git cherry-pick abc123",
+    "git rebase --continue",
+    "git am < patch",
+])
+def test_a_history_writing_git_call_of_this_session_is_work(tmp_path, cmd):
+    p = _tr_project(tmp_path)
+    _start(p, "sid-lead")
+    _tool(p, "Bash", command=cmd)
+    assert _check(p, "sid-lead") == "stale", cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "git pull --ff-only",
+    "git merge --ff-only mate",
+    "git checkout -b feat && git checkout main",
+    "git log --grep commit",
+    "grep -n 'git commit' docs/x.md",
+    "git -C /somewhere/else commit -m other-repo",
+])
+def test_moving_head_or_mentioning_commit_is_not_work(tmp_path, cmd):
+    p = _tr_project(tmp_path)
+    _start(p, "sid-lead")
+    _tool(p, "Bash", command=cmd)
+    assert _check(p, "sid-lead") == "quiet", cmd
+
+
+def test_a_commit_on_a_branch_then_back_is_still_work(tmp_path):
+    """Round 3: HEAD back where it started, tree clean — only the session's own record knows."""
+    p = _tr_project(tmp_path)
+    _start(p, "sid-lead")
+    git("checkout", "-q", "-b", "feat", cwd=p)
+    (p / "w.py").write_text("x\n")
+    _commit(p, "w.py", msg="w")
+    _tool(p, "Bash", command="git checkout -b feat && git add w.py && git commit -m w")
+    git("checkout", "-q", "-", cwd=p)
+    assert _check(p, "sid-lead") == "stale"
+
+
+def test_an_edit_outside_the_project_or_of_the_surface_alone_is_not_work(tmp_path):
+    p = _tr_project(tmp_path)
+    _start(p, "sid-lead")
+    _tool(p, "Write", file_path="/tmp/elsewhere/notes.md", content="x")
+    assert _check(p, "sid-lead") == "quiet"
+    (p / "HANDOVER.md").write_text("# H\n- (a) x\n")
+    _tool(p, "Edit", file_path=str(p / "HANDOVER.md"))
+    assert _check(p, "sid-lead") == "quiet"
+
+
+def test_a_half_written_transcript_line_waits_for_its_end(tmp_path):
+    p = _tr_project(tmp_path)
+    _start(p, "sid-lead")
+    line = json.dumps({"type": "assistant", "cwd": str(p), "message": {"content": [
+        {"type": "tool_use", "name": "Bash", "input": {"command": "git commit -m w"}}]}})
+    with open(_tr(p), "a") as fh:
+        fh.write(line[:40])
+    assert _check(p, "sid-lead") == "quiet"
+    with open(_tr(p), "a") as fh:
+        fh.write(line[40:] + "\n")
+    assert _check(p, "sid-lead") == "stale", "the completed line was skipped by the saved offset"
+
+
+def test_the_transcript_is_read_incrementally(tmp_path):
+    p = _tr_project(tmp_path)
+    _start(p, "sid-lead")
+    store = next((p / ".git" / "keel" / "session-tree").glob("*.json"))
+    first = json.loads(store.read_text())["offset"]
+    _tool(p, "Bash", command="ls")
+    _check(p, "sid-lead")
+    assert json.loads(store.read_text())["offset"] == _tr(p).stat().st_size > first
+
+
+def test_without_a_transcript_any_head_move_counts_conservatively(tmp_path):
+    p = _session_project(tmp_path, old_dirt=0)                 # no transcript at all
+    git("checkout", "-q", "--", "tracked.py", cwd=p)
+    git("checkout", "-q", "-b", "mate", cwd=p)
+    (p / "m.py").write_text("y\n")
+    _commit(p, "m.py", msg="mate")
+    git("checkout", "-q", "-", cwd=p)
+    _start(p, "sid-lead")
+    git("merge", "-q", "--ff-only", "mate", cwd=p)
+    assert _check(p, "sid-lead") == "stale"

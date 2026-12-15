@@ -15,12 +15,13 @@ sid="$(printf '%s' "$payload" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]
 ag=""
 [ -n "$sid" ] && [ -f "$DIR/.claude/agent-team-sessions" ] \
   && ag="$(grep -m1 "^${sid} " "$DIR/.claude/agent-team-sessions" 2>/dev/null | awk '{print $2}')"
+tp="$(printf '%s' "$payload" | sed -n 's/.*"transcript_path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"   # this session's own record of what it did
 surface="HANDOVER.md"
 if [ -n "$ag" ] && grep -q '^Role: worker' "$DIR/.claude/agents/team-${ag}.md" 2>/dev/null; then
   surface="reports/team/${ag}/board.md"
 fi
 
-verdict="$(python3 "$(dirname "$0")/session_tree.py" check "$DIR" "$sid" "$surface" "$ag" 2>/dev/null)"
+verdict="$(python3 "$(dirname "$0")/session_tree.py" check "$DIR" "$sid" "$surface" "$ag" "$tp" 2>/dev/null)"
 case "$verdict" in
   quiet) exit 0 ;;
   stale) ;;

@@ -26,7 +26,8 @@ source="$(printf '%s' "$payload" | sed -n 's/.*"source"[[:space:]]*:[[:space:]]*
 # tree that is never clean. Written once per session id (a compact/resume keeps the first one);
 # silent and non-fatal — without it those hooks fall back to the old dirty-tree test.
 bl_sid="$(printf '%s' "$payload" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
-[ -n "$bl_sid" ] && python3 "$(dirname "$0")/session_tree.py" baseline "$DIR" "$bl_sid" >/dev/null 2>&1
+bl_tp="$(printf '%s' "$payload" | sed -n 's/.*"transcript_path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+[ -n "$bl_sid" ] && python3 "$(dirname "$0")/session_tree.py" baseline "$DIR" "$bl_sid" "$bl_tp" >/dev/null 2>&1
 
 case "$source" in
   compact|resume|clear)

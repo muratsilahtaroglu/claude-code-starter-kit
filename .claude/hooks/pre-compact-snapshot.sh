@@ -35,6 +35,7 @@ sid=$(printf '%s' "$payload" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*
 ag=""
 [ -n "$sid" ] && [ -f "$DIR/.claude/agent-team-sessions" ] \
   && ag=$(grep -m1 "^${sid} " "$DIR/.claude/agent-team-sessions" 2>/dev/null | awk '{print $2}')
+tp="$(printf '%s' "$payload" | sed -n 's/.*"transcript_path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"   # this session's own record of what it did
 surface="HANDOVER.md"
 if [ -n "$ag" ] && grep -q '^Role: worker' "$DIR/.claude/agents/team-${ag}.md" 2>/dev/null; then
   surface="reports/team/${ag}/board.md"
@@ -44,7 +45,7 @@ fi
 # HANDOVER committed 09:42, STALE-DISK at the 09:47 compact). No baseline → the old dirty-tree test.
 stale=0
 if git -C "$DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  case "$(python3 "$(dirname "$0")/session_tree.py" check "$DIR" "$sid" "$surface" "$ag" 2>/dev/null)" in
+  case "$(python3 "$(dirname "$0")/session_tree.py" check "$DIR" "$sid" "$surface" "$ag" "$tp" 2>/dev/null)" in
     stale) stale=1 ;;
     quiet) ;;
     *) [ -n "$(git -C "$DIR" status --porcelain 2>/dev/null)" ] \
