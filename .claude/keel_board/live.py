@@ -44,6 +44,7 @@ import argparse
 import datetime as _dt
 import json
 import os
+import posixpath
 import re
 import shlex
 import subprocess
@@ -139,7 +140,11 @@ def _outcomes(where: str, pass_when: Optional[str], fail_when: Optional[str],
 def _refkey(r: "InputRef") -> tuple:
     """Two refs are the same input when the SOURCE and the id match — whitespace never matters,
     and the same id in two different sets is two different inputs."""
-    return (re.sub(r"\s+", "", norm(r.path)), re.sub(r"\s+", "", norm(r.id)))
+    path = re.sub(r"\s+", "", norm(r.path)).replace("\\", "/")
+    if path:
+        path = posixpath.normpath(path)          # ./a, a//b, a/../a/b and a\b are one file
+        path = "" if path == "." else path
+    return (path, re.sub(r"\s+", "", norm(r.id)))
 
 
 class InputRef(_M):
@@ -159,6 +164,16 @@ class InputRef(_M):
 class StepKind(_M):
     name: str = Field(..., description="a word the rounds use, e.g. 'message', 'command', 'page'")
     means: str = Field(..., description="what the owner does for it in THIS product")
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v):
+        return _clean_line(v, "step kind name")
+
+    @field_validator("means")
+    @classmethod
+    def _means(cls, v):
+        return _filled(v, "step kind means")
 
 
 class LiveProfile(_M):
@@ -186,14 +201,20 @@ class LiveProfile(_M):
     @field_validator("preconditions")
     @classmethod
     def _pre(cls, v):
-        return [_filled(x, "a profile precondition") for x in v]
+        return [_clean_line(x, "a profile precondition") for x in v]
 
     @model_validator(mode="after")
     def _ok(self):
         for name in ("product", "approved"):
             _filled(getattr(self, name), name)
-        if not re.fullmatch(r"\S.*\s\d{4}-\d{2}-\d{2}", self.approved.strip()):
-            raise ValueError("approved must be '<owner> <YYYY-MM-DD>' — who approved this scenario, when")
+        m = re.match(r"(\S.*?)\s+(\d{4}-\d{2}-\d{2})(?:\s|$)", self.approved.strip())
+        try:
+            if not m:
+                raise ValueError
+            _dt.date.fromisoformat(m.group(2))
+        except ValueError:
+            raise ValueError("approved must be '<owner> <YYYY-MM-DD>' (a real date) — who approved "
+                             "this scenario, when") from None
         names = [norm(k.name) for k in self.step_kinds]
         if not all(names) or len(set(names)) != len(names):
             raise ValueError("step_kinds need distinct, non-blank names")
@@ -308,14 +329,9 @@ class LiveTest(_M):
         if _lenient(info):
             return self
         _outcomes(self.id, self.pass_when, self.fail_when, self.void_when)
-        for st in self.steps:   # a step ✅ must not sit on the TEST's defect path, nor the reverse
-            if st.pass_when or st.fail_when:
-                _outcomes("%s step %r" % (self.id, st.do[:40]), st.pass_when,
-                          " | ".join(x for x in (st.fail_when, self.fail_when) if x),
-                          " | ".join(x for x in (st.void_when, self.void_when) if x))
-                _outcomes(self.id, self.pass_when,
-                          " | ".join(x for x in (self.fail_when, st.fail_when) if x),
-                          " | ".join(x for x in (self.void_when, st.void_when) if x))
+        # A step's outcomes and the test's are checked each in its OWN scope: they belong to
+        # different turns, and a string that means PASS after turn 1 may rightly mean FAIL after
+        # turn 2 ("1 item" → then "2 items").
         prof = _profile(info)
         if prof is not None:
             kinds = {norm(k.name) for k in prof.step_kinds}
@@ -608,7 +624,8 @@ def new_round(root: str, draft: dict, author: str, today: Optional[str] = None) 
                                                               # passes the model, not the dump)
     if draft.get("parent") and not find_dir(root, draft["parent"]):
         raise ValueError("parent %s does not exist" % draft["parent"])
-    refusal = _prewrite(root, cfg, json.dumps(draft, ensure_ascii=False))
+    # the scan sees the VALIDATED round (the same strings the file will hold), not the raw draft
+    refusal = _prewrite(root, cfg, LiveRound.model_validate(draft, context=ctx).model_dump_json())
     if refusal:
         raise PermissionError(refusal)
     rid, d = _allocate(root, draft["date"])
@@ -781,7 +798,9 @@ def snapshot(root: str) -> dict:
         prof = load_profile(root, cfg).model_dump()
     except NoProfile as exc:
         prof_err = str(exc)
+    prof_state = "ok" if prof else ("invalid" if cfg.get("live_profile") else "missing")
     return {"now_commit": head, "now_dirty": dirty, "profile": prof, "profile_error": prof_err,
+            "profile_state": prof_state,
             "rounds": opened + done, "errors": errors}
 
 
@@ -846,6 +865,8 @@ def main(argv=None) -> int:
                 c["skip"], c["open"], c["stale"], r["round"]["title"][:60]))
         for e in snap["errors"]:
             print("[keel] unreadable round %s: %s" % (e["dir"], e["error"]), file=sys.stderr)
+        if snap["profile_error"]:
+            print("[keel] %s" % snap["profile_error"], file=sys.stderr)
         return 0
     hits = [x for x in snap["rounds"] if x["round"]["id"] == a.round]
     if len(hits) > 1:

@@ -742,14 +742,58 @@ def test_labels_are_frozen_with_the_round(proj):
     assert r["labels"] == {"context_label": "chat name", "copy_label": "type"}
 
 
-@pytest.mark.parametrize("step,test_kw", [
-    ({"pass_when": "says «Hi»", "fail_when": "an error"}, {"fail_when": "«Hi» and then a crash"}),
-    ({"pass_when": "an answer", "fail_when": "shows «03-01→07-01 ratio» twice"}, {}),
-])
-def test_step_and_test_outcomes_are_checked_against_each_other(step, test_kw):
-    t = _test(steps=[dict({"do": "turn 1", "type_text": "hi"}, **step)], **test_kw)
-    with pytest.raises(Exception, match="also appears"):
-        live.LiveRound.model_validate(_draft(tests=[t]))
+def test_a_multi_turn_test_may_reuse_a_string_across_turns():
+    """«1 item» is PASS after turn 1 and FAIL after turn 2 — scopes are checked on their own."""
+    t = _test(steps=[{"do": "add one", "type_text": "add x", "pass_when": "shows «1 item»",
+                      "fail_when": "shows «0 items»"},
+                     {"do": "add another", "type_text": "add y"}],
+              pass_when="shows «2 items»", fail_when="stays at «1 item» after the second add")
+    live.LiveRound.model_validate(_draft(tests=[t]))
+
+
+@pytest.mark.parametrize("path", ["./held/set.jsonl", "held//set.jsonl", "held/../held/set.jsonl",
+                                  "held\\set.jsonl"])
+def test_a_path_spelling_never_hides_the_owners_input(path):
+    t = _test(steps=[{"do": "paste", "input_ref": {"id": "rv3:D1c", "path": "held/set.jsonl"}}],
+              rehearsal={"input_refs": [{"id": "rv3:D1c", "path": path}, {"id": "x"}],
+                         "outcome": "produced"})
+    with pytest.raises(Exception, match="owner's own input"):
+        live.LiveRound.model_validate(_draft(tests=[t]), context=_ctx(rehearsal="ref"))
+    same = {"input_refs": [{"id": "D2", "path": "./s.jsonl"}, {"id": "D2", "path": "s.jsonl"}],
+            "outcome": "produced"}
+    with pytest.raises(Exception, match="two DIFFERENT"):
+        live.LiveRound.model_validate(_draft(tests=[_test(rehearsal=same)]))
+
+
+@pytest.mark.parametrize("bad", [{"approved": "owner 2026-13-45"}, {"approved": "x 0000-00-00"},
+                                 {"preconditions": ["a\nb"]},
+                                 {"step_kinds": [{"name": "msg\nx", "means": "y"}]},
+                                 {"step_kinds": [{"name": "msg", "means": " "}]}])
+def test_profile_fields_are_real(bad):
+    with pytest.raises(Exception):
+        live.LiveProfile.model_validate(dict(PROFILE, **bad))
+    live.LiveProfile.model_validate(dict(PROFILE, approved="owner 2026-12-15 (on a call)"))
+
+
+def test_the_scan_sees_exactly_what_is_written(proj, tmp_path):
+    seen = tmp_path / "seen.json"
+    scan = tmp_path / "scan.py"
+    scan.write_text("import shutil,sys\nshutil.copy(sys.argv[1], %r)\n" % str(seen))
+    _cfg(proj, live_prewrite=[sys.executable, str(scan)])
+    t = _test(steps=[{"do": "x", "type_text": "abc", "owner_fills": "  padded  "}])
+    p = live.new_round(str(proj), _draft(tests=[t]), "a", today="2026-12-15")
+    got = json.loads(seen.read_text())["tests"][0]["steps"][0]["owner_fills"]
+    assert got == json.loads(Path(p).read_text())["tests"][0]["steps"][0]["owner_fills"] == "padded"
+
+
+def test_an_invalid_profile_is_named_invalid_and_list_reports_it(proj, capsys):
+    _cfg(proj, live_profile=dict(PROFILE, approved="yes"))
+    snap = live.snapshot(str(proj))
+    assert snap["profile_state"] == "invalid"
+    assert live.main(["--root", str(proj), "list"]) == 0
+    assert "invalid" in capsys.readouterr().err
+    _cfg(proj, live_profile=None)
+    assert live.snapshot(str(proj))["profile_state"] == "missing"
 
 
 def test_a_missing_profile_is_its_own_notice_not_an_unreadable_round(proj):

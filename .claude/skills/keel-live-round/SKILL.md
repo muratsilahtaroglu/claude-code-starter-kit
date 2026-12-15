@@ -73,7 +73,8 @@ be able to FAIL, a ✅ string never on the defect path, one writer per file — 
      says WHAT the owner supplies in `owner_fills` (a description, never the value — nothing
      can check that for you) and the page shows it as a highlighted note. A multi-turn test may
      give a step its own `pass_when` + `fail_when` (+ optional `void_when`), under the test's
-     rules and checked against the test's own outcomes in both directions. The owner still marks
+     rules, each scope on its own (turns differ: «1 item» may be PASS after turn 1 and FAIL
+     after turn 2). The owner still marks
      the TEST once; a failing step is reported in "what I saw".
    - `pass_when` and **`fail_when`** — both name the string on screen. `fail_when` is REQUIRED: a
      step that cannot fail is not a step. A «quoted literal» of `pass_when` may not also appear in

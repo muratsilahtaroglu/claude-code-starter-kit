@@ -181,7 +181,7 @@ const TL = {
   en: { tab: "Live rounds", open: "Open", done: "Completed", none: "No live rounds yet — the session preparing your live steps writes one with /keel-live-round.",
     search: "Search item id, round or title…", back: "← all rounds", est: "min", rerunOf: "re-run of", supersededBy: "re-run in",
     serving: "serving", nowServing: "server now at", codeDiff: "The code under test differs from the one this round was written for",
-    dirty: "the app paths have uncommitted changes", dirtyOnly: "The app paths have uncommitted changes — what you test may not be the committed code", pre: "Before you start", chat: "context", why: "Why", copyType: "type", inputRef: "input (by reference)", fills: "you fill in here", noRehearsal: "no rehearsal", testResult: "The test as a whole", noProfile: "This project has no live-round scenario yet",
+    dirty: "the app paths have uncommitted changes", dirtyOnly: "The app paths have uncommitted changes — what you test may not be the committed code", pre: "Before you start", chat: "context", why: "Why", copyType: "type", inputRef: "input (by reference)", fills: "you fill in here", noRehearsal: "no rehearsal", testResult: "The test as a whole", noProfile: "This project has no live-round scenario yet", badProfile: "This project's live-round scenario is invalid",
     copy: "copy", copied: "copied", pass: "PASSED", fail: "FAILED", void: "DOESN'T COUNT", skip: "skip",
     observed: "What I saw on screen (required for FAILED / DOESN'T COUNT)", comment: "Comment (optional)", reason: "skip: one word",
     saved: "✓ saved", stale: "STALE — this test was re-run or its item re-delivered; do not run it as live",
@@ -191,7 +191,7 @@ const TL = {
   tr: { tab: "Canlı turlar", open: "Açık", done: "Tamamlanan", none: "Henüz canlı tur yok — canlı adımlarınızı hazırlayan oturum /keel-live-round ile yazar.",
     search: "Madde kimliği, tur veya başlık ara…", back: "← tüm turlar", est: "dk", rerunOf: "tekrarı:", supersededBy: "tekrarı yapıldı:",
     serving: "sunucu", nowServing: "sunucu şu an", codeDiff: "Test edilen kod, bu turun yazıldığı koddan farklı",
-    dirty: "uygulama yollarında commit edilmemiş değişiklik var", dirtyOnly: "Uygulama yollarında commit edilmemiş değişiklik var — test ettiğiniz, commit edilmiş kod olmayabilir", pre: "Başlamadan önce", chat: "bağlam", why: "Neden", copyType: "yaz", inputRef: "girdi (referans)", fills: "burayı siz doldurun", noRehearsal: "prova yok", testResult: "Testin bütünü", noProfile: "Bu projenin canlı tur senaryosu henüz yok",
+    dirty: "uygulama yollarında commit edilmemiş değişiklik var", dirtyOnly: "Uygulama yollarında commit edilmemiş değişiklik var — test ettiğiniz, commit edilmiş kod olmayabilir", pre: "Başlamadan önce", chat: "bağlam", why: "Neden", copyType: "yaz", inputRef: "girdi (referans)", fills: "burayı siz doldurun", noRehearsal: "prova yok", testResult: "Testin bütünü", noProfile: "Bu projenin canlı tur senaryosu henüz yok", badProfile: "Bu projenin canlı tur senaryosu geçersiz",
     copy: "kopyala", copied: "kopyalandı", pass: "GEÇTİ", fail: "KALDI", void: "SAYILMAZ", skip: "atla",
     observed: "Ekranda gördüğüm (KALDI / SAYILMAZ için zorunlu)", comment: "Yorum (isteğe bağlı)", reason: "atla: tek kelime neden",
     saved: "✓ kayıtlı", stale: "BAYAT — bu test yeniden koşuldu ya da maddesi yeniden teslim edildi; canlı diye koşmayın",
@@ -434,7 +434,7 @@ function live() {
   if (LV.error) return `<div class="card">${esc(LV.error)}</div>`;
   if (lstate.round && lvRound(lstate.round)) return roundView(lvRound(lstate.round));
   const R = LV.rounds || [];
-  const perr = LV.profile_error ? `<div class="lv-banner lv-grey">${esc(LL().noProfile)} — ${esc(LV.profile_error)}</div>` : "";
+  const perr = LV.profile_error ? `<div class="lv-banner ${LV.profile_state === "invalid" ? "lv-red" : "lv-grey"}">${esc(LV.profile_state === "invalid" ? LL().badProfile : LL().noProfile)} — ${esc(LV.profile_error)}</div>` : "";
   if (!R.length) return perr + `<div class="empty">${esc(LL().none)}</div>`;
   const q = lstate.q.toLowerCase();
   const hit = r => !q || [r.round.id, r.round.title, ...r.round.tests.flatMap(t => t.item_refs)].join(" ").toLowerCase().includes(q);
