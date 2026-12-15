@@ -57,3 +57,11 @@ protects a regression.
 
 **Testing by hand:** pipe a payload *file*, never a command line — writing `rm -rf /` or a dotenv
 path into Bash trips this session's own guard (three real occurrences, see `CONTRIBUTING.md`).
+
+**Rule 5 (wait loop) — known limits, accepted after four review rounds** (it is a heuristic; each
+fails OPEN, none touches rules 1-4): `for` loops and `sleep $N` are not seen · a later `wait` after
+a backgrounded loop still holds the session · commands over 20,000 chars are not scanned · a
+rate-limit loop (`while read u; do curl $u; sleep 5; done`) is blocked by design — run it in the
+background · without SIGALRM (Windows) the helper has no 2 s alarm; its parse is linear and capped,
+so only a broken helper could hang there. The approval column of `make context-cost` is a
+heuristic too: `sudo -u x git push`, `timeout 60 git push`, `bash -c 'git push'` are missed.
