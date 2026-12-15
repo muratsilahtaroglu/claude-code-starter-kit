@@ -1624,3 +1624,103 @@ def test_the_baseline_lives_in_the_git_dir_and_never_dirties_the_tree(tmp_path):
                            capture_output=True, text=True).stdout
     assert before == after
     assert list((p / ".git" / "keel" / "session-tree").glob("*.json"))
+
+
+# Review findings on the first version (each failed before its fix).
+
+def test_a_project_in_a_subdirectory_of_its_repo_is_judged_on_project_paths(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    proj = repo / "proj"
+    proj.mkdir()
+    (proj / ".claude").mkdir()
+    (proj / "HANDOVER.md").write_text("# H\n")
+    (proj / "a.py").write_text("a = 1\n")
+    git("init", "-q", cwd=repo)
+    _commit(repo, "proj", msg="base")
+    (proj / "a.py").write_text("a = 2\n")                         # dirty before the session
+    _start(proj, "sid-x")
+    assert "systemMessage" not in _stop(proj, "sid-x")
+    (proj / "a.py").write_text("a = 333\n")                       # edit an ALREADY dirty file
+    assert "HANDOVER.md was not updated" in _stop(proj, "sid-x")
+    assert _gate(proj, "sid-x")[0] == BLOCK
+    (proj / "HANDOVER.md").write_text("# H\n- (a) did it\n")
+    assert _gate(proj, "sid-x")[0] == ALLOW, "an updated HANDOVER must release the gate"
+
+
+def test_a_worker_s_old_board_committed_by_someone_else_does_not_cover_new_work(tmp_path):
+    p = _session_project(tmp_path)
+    board = p / "reports" / "team" / "bob" / "board.md"
+    board.parent.mkdir(parents=True)
+    board.write_text("# bob\n- old entry\n")                      # dirty from an earlier session
+    _start(p, "sid-bob")
+    (p / "work.py").write_text("x = 1\n")
+    _commit(p, "reports/team/bob/board.md", msg="orchestrator sync")   # same content, now committed
+    assert _gate(p, "sid-bob")[0] == BLOCK
+    assert "board.md was not updated" in _stop(p, "sid-bob")
+
+
+def test_a_same_size_edit_with_its_mtime_restored_is_still_seen(tmp_path):
+    p = _session_project(tmp_path)
+    f = p / "tracked.py"                                          # dirty before the session
+    _start(p, "sid-lead")
+    st = f.stat()
+    f.write_text("a = 3\n")                                       # same size
+    os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert "HANDOVER.md was not updated" in _stop(p, "sid-lead")
+
+
+def test_a_baseline_head_that_no_longer_exists_falls_back(tmp_path):
+    p = _session_project(tmp_path, old_dirt=0)
+    _start(p, "sid-lead")
+    store = next((p / ".git" / "keel" / "session-tree").glob("*.json"))
+    rec = json.loads(store.read_text())
+    rec["head"] = "0" * 40
+    store.write_text(json.dumps(rec))
+    (p / "w.py").write_text("x\n")
+    _commit(p, "w.py", msg="work")
+    out = subprocess.run(["python3", str(HOOKS / "session_tree.py"), "check", str(p), "sid-lead",
+                          "HANDOVER.md"], capture_output=True, text=True).stdout.strip()
+    assert out == "nobase"
+
+
+def test_a_tree_too_big_to_stamp_falls_back_instead_of_slowing_every_turn(tmp_path):
+    p = _session_project(tmp_path, old_dirt=30)
+    run_hook("session-start-reground.sh", {"source": "startup", "session_id": "sid-lead"}, p,
+             env_extra={"KEEL_SESSION_TREE_MAX": "10"})
+    out = subprocess.run(["python3", str(HOOKS / "session_tree.py"), "check", str(p), "sid-lead",
+                          "HANDOVER.md"], capture_output=True, text=True,
+                         env=dict(os.environ, KEEL_SESSION_TREE_MAX="10")).stdout.strip()
+    assert out == "nobase"
+
+
+def test_scratch_counts_as_a_worker_s_work(tmp_path):
+    p = _session_project(tmp_path)
+    _start(p, "sid-bob")
+    (p / "scratch").mkdir()
+    (p / "scratch" / "probe.py").write_text("x\n")
+    assert "board.md was not updated" in _stop(p, "sid-bob")
+
+
+def test_a_non_team_folder_under_reports_team_is_the_session_s_own(tmp_path):
+    p = _session_project(tmp_path)
+    _start(p, "sid-solo")                                         # not in agent-team-sessions
+    (p / "reports" / "team" / "me").mkdir(parents=True)
+    (p / "reports" / "team" / "me" / "x_fix.md").write_text("fix\n")
+    assert "HANDOVER.md was not updated" in _stop(p, "sid-solo")
+
+
+def test_the_stale_disk_line_is_written_on_the_baseline_path(tmp_path):
+    p = _session_project(tmp_path)
+    _start(p, "sid-lead")
+    (p / "work.py").write_text("x = 1\n")
+    run_hook("pre-compact-snapshot.sh", {"trigger": "auto", "session_id": "sid-lead"}, p)
+    assert any("STALE-DISK @lead" in l for l in _stale_lines(p))
+
+
+def test_a_rename_in_the_session_is_work(tmp_path):
+    p = _session_project(tmp_path, old_dirt=0)
+    git("checkout", "-q", "--", "tracked.py", cwd=p)
+    _start(p, "sid-lead")
+    git("mv", "tracked.py", "moved.py", cwd=p)
+    assert "HANDOVER.md was not updated" in _stop(p, "sid-lead")

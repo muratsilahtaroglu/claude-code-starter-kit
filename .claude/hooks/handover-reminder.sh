@@ -39,6 +39,6 @@ esac
 if [ "$surface" = "HANDOVER.md" ]; then
   printf '{"systemMessage":"Reminder (rules.md §1.4): this session changed the tree but HANDOVER.md was not updated — consider /keel-handover before ending (about to /compact? run /keel-compact instead: it refreshes the disk first, then hands off)."}\n'
 else
-  printf '{"systemMessage":"Reminder (rules.md §10.42): this session changed the tree but %s was not updated — write what you did and why there before ending. Rituals (handover, compact) are the orchestrator'"'"'s, not yours."}\n' "$surface"
+  printf '{"systemMessage":"Reminder (rules.md §10.42): this session changed the tree but %s was not updated — write what you did and why there before ending. /keel-handover and /keel-compact are the orchestrator'"'"'s (rules §10.42), not yours."}\n' "$surface"
 fi
 exit 0
