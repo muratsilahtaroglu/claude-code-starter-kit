@@ -1670,18 +1670,69 @@ def test_a_same_size_edit_with_its_mtime_restored_is_still_seen(tmp_path):
     assert "HANDOVER.md was not updated" in _stop(p, "sid-lead")
 
 
-def test_a_baseline_head_that_no_longer_exists_falls_back(tmp_path):
+def _check(p, sid, surface="HANDOVER.md", agent=""):
+    return subprocess.run(["python3", str(HOOKS / "session_tree.py"), "check", str(p), sid, surface,
+                           agent], capture_output=True, text=True).stdout.strip()
+
+
+def test_work_committed_after_the_baseline_head_vanished_still_counts(tmp_path):
     p = _session_project(tmp_path, old_dirt=0)
     _start(p, "sid-lead")
     store = next((p / ".git" / "keel" / "session-tree").glob("*.json"))
     rec = json.loads(store.read_text())
-    rec["head"] = "0" * 40
+    rec["head"] = "0" * 40                                         # gc'd after a rebase
     store.write_text(json.dumps(rec))
     (p / "w.py").write_text("x\n")
     _commit(p, "w.py", msg="work")
-    out = subprocess.run(["python3", str(HOOKS / "session_tree.py"), "check", str(p), "sid-lead",
-                          "HANDOVER.md"], capture_output=True, text=True).stdout.strip()
-    assert out == "nobase"
+    assert _check(p, "sid-lead") == "stale"
+
+
+def test_pulling_teammates_commits_is_not_this_session_s_work(tmp_path):
+    """Round 2: a session that only fast-forwarded was blocked — HEAD moved, nothing was written."""
+    p = _session_project(tmp_path, old_dirt=0)
+    git("checkout", "-q", "--", "tracked.py", cwd=p)
+    git("checkout", "-q", "-b", "mate", cwd=p)
+    (p / "mate.py").write_text("y\n")
+    _commit(p, "mate.py", msg="teammate")
+    git("checkout", "-q", "-", cwd=p)
+    _start(p, "sid-lead")
+    git("merge", "-q", "--ff-only", "mate", cwd=p)
+    assert _check(p, "sid-lead") == "quiet"
+    assert _gate(p, "sid-lead")[0] == ALLOW
+
+
+def test_a_commit_made_just_before_the_session_is_not_its_work(tmp_path):
+    p = _session_project(tmp_path, old_dirt=0)                    # base committed this same second
+    git("checkout", "-q", "--", "tracked.py", cwd=p)
+    _start(p, "sid-lead")
+    assert _check(p, "sid-lead") == "quiet"
+
+
+def test_the_first_commit_of_a_fresh_repo_is_work(tmp_path):
+    p = _mem_project(tmp_path)
+    git("init", "-q", cwd=p)
+    _start(p, "sid-x")                                            # unborn HEAD at baseline
+    (p / "a.py").write_text("a\n")
+    _commit(p, "a.py", msg="first")
+    assert _check(p, "sid-x") == "stale"
+
+
+def test_the_orchestrator_writing_a_worker_s_memory_file_is_its_own_work(tmp_path):
+    p = _session_project(tmp_path)
+    _start(p, "sid-lead")
+    (p / "reports" / "team" / "bob").mkdir(parents=True)
+    (p / "reports" / "team" / "bob" / "memory.md").write_text("- lesson\n")
+    assert _check(p, "sid-lead", agent="lead") == "stale"
+
+
+def test_a_baseline_from_an_older_schema_falls_back(tmp_path):
+    p = _session_project(tmp_path)
+    _start(p, "sid-lead")
+    store = next((p / ".git" / "keel" / "session-tree").glob("*.json"))
+    rec = json.loads(store.read_text())
+    del rec["reflog_n"]
+    store.write_text(json.dumps(rec))
+    assert _check(p, "sid-lead") == "nobase"
 
 
 def test_a_tree_too_big_to_stamp_falls_back_instead_of_slowing_every_turn(tmp_path):

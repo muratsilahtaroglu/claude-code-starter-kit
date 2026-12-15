@@ -35,8 +35,10 @@ read with git's prefix stripped and files stat'ed from the repo top. Stamps are 
 ctime cannot be restored by `touch -r`/`cp -p`, so a same-size edit is still seen.
 
 The store lives under the git dir (`<git-dir>/keel/session-tree/`), so it never dirties the tree
-and each worktree has its own. Falls back to `nobase` when: no baseline · the baseline's HEAD object
-is gone (gc after a rebase) · more than MAX_ENTRIES status entries (a huge untracked tree would cost
+and each worktree has its own. Commits count as work only when MADE in this worktree
+during the session (HEAD reflog entries `commit*` added since the baseline) — a pull, merge, checkout
+or reset moves HEAD without being this session's work. Falls back to `nobase` when: no baseline (or
+an older-schema one) · HEAD moved with no new reflog entry (reflog off/expired) · more than MAX_ENTRIES status entries (a huge untracked tree would cost
 seconds per turn — measured 1.1 s at 100k files).
 Known limits — sessions sharing ONE worktree share its writes, BOTH ways: another session's edits
 read as "changed" here (noise), and another session updating HANDOVER reads as "touched" here (a
@@ -79,8 +81,9 @@ class _TooMany(Exception):
 
 
 def _where(root):
-    top = _git(root, "rev-parse", "--show-toplevel").decode().strip()
-    pre = _git(root, "rev-parse", "--show-prefix").decode().strip()
+    # rstrip("\n"), never strip(): a directory may start or end with a space (review finding).
+    top = _git(root, "rev-parse", "--show-toplevel").decode().rstrip("\n")
+    pre = _git(root, "rev-parse", "--show-prefix").decode().rstrip("\n")
     return top, pre
 
 
@@ -149,7 +152,8 @@ def baseline(root, sid):
     os.makedirs(os.path.dirname(p), exist_ok=True)
     tmp = p + ".%d.tmp" % os.getpid()
     try:
-        rec = {"head": _head(root), "at": time.time(), "entries": _entries(root),
+        rec = {"head": _head(root), "reflog_n": len(_reflog(root)), "at": time.time(),
+               "entries": _entries(root),
                "surfaces": _surfaces(root)}
     except _TooMany:
         rec = {"too_many": True, "at": time.time()}
@@ -172,7 +176,8 @@ def _load(root, sid):
         return None
     with open(p) as fh:
         base = json.load(fh)
-    return None if base.get("too_many") else base
+    # A baseline from an older schema cannot judge a surface or a commit -> nobase.
+    return None if base.get("too_many") or "reflog_n" not in base else base
 
 
 def changed(root, sid, base=None):
@@ -187,18 +192,41 @@ def changed(root, sid, base=None):
     was = base.get("entries", {})
     out = {k for k in set(now) | set(was) if now.get(k) != was.get(k)}
     head = _head(root)
-    if base.get("head") and head and head != base["head"]:
-        # Edited AND committed inside the session: clean at both ends, so only the diff shows it.
-        # The baseline's HEAD may be gone (gc after a rebase/orphan): then nothing can be judged —
-        # an empty diff would read as "no work" (review finding).
-        env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
-        if subprocess.run(["git", "-C", root, "cat-file", "-e", base["head"] + "^{commit}"],
-                          capture_output=True, env=env, timeout=20).returncode != 0:
+    if head != base.get("head", ""):
+        mine = _own_commits(root, base.get("reflog_n", 0))
+        if mine is None:
             return None
-        names = _git(root, "-c", "core.quotepath=off", "diff", "--name-only", "-z", "--relative",
-                     base["head"], head)
-        out |= {n.decode("utf-8", "surrogateescape") for n in names.split(b"\0") if n}
+        out |= mine
     return {k for k in out if not IGNORED.match(k)}
+
+
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+
+def _reflog(root):
+    return _git(root, "reflog", "--format=%H%x09%gs", "HEAD").decode(
+        "utf-8", "replace").splitlines()
+
+
+def _own_commits(root, base_n):
+    """Paths in commits MADE in this worktree since the baseline — from the HEAD reflog, so a `git pull`,
+    a merge, a checkout or a reset moves HEAD without counting as work (review finding: a session
+    that only pulled teammates' commits was blocked). Edited AND committed inside the session is
+    clean at both ends, so only these commits show it. None = cannot tell (no reflog entry at all)."""
+    log = _reflog(root)
+    new = len(log) - base_n                     # newest first: the first `new` lines are this session's
+    if new <= 0:                                # HEAD moved yet no new entry (reflog off/expired)
+        return None
+    out = set()
+    for ln in log[:new]:
+        sha, _, subj = ln.partition("\t")
+        if not subj.startswith("commit"):          # commit / (amend) / (merge) / (initial)
+            continue
+        parent = _git(root, "rev-parse", "-q", "--verify", sha + "^1").decode().strip() or EMPTY_TREE
+        names = _git(root, "-c", "core.quotepath=off", "diff", "--name-only", "-z", "--relative",
+                     parent, sha)
+        out |= {n.decode("utf-8", "surrogateescape") for n in names.split(b"\0") if n}
+    return out
 
 
 TEAM_DIR = re.compile(r"^reports/team/([^/]+)/")
@@ -220,7 +248,8 @@ def _team_names(root):
 
 def _not_mine(path, agent, surface, team):
     m = TEAM_DIR.match(path)
-    if m and m.group(1) != agent and m.group(1) in team:
+    # memory.md in a worker's folder is the ORCHESTRATOR's to write (rules §10.42), so it stays work.
+    if m and m.group(1) != agent and m.group(1) in team and not path.endswith("/memory.md"):
         return True
     return surface == "HANDOVER.md" and path.startswith("scratch/")
 
