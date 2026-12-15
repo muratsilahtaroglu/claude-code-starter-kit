@@ -181,7 +181,7 @@ const TL = {
   en: { tab: "Live rounds", open: "Open", done: "Completed", none: "No live rounds yet — the session preparing your live steps writes one with /keel-live-round.",
     search: "Search item id, round or title…", back: "← all rounds", est: "min", rerunOf: "re-run of", supersededBy: "re-run in",
     serving: "serving", nowServing: "server now at", codeDiff: "The code under test differs from the one this round was written for",
-    dirty: "the app paths have uncommitted changes", dirtyOnly: "The app paths have uncommitted changes — what you test may not be the committed code", pre: "Before you start", chat: "context", why: "Why", copyType: "type", inputRef: "input (by reference)", fills: "you fill in here", noRehearsal: "no rehearsal", testResult: "The test as a whole",
+    dirty: "the app paths have uncommitted changes", dirtyOnly: "The app paths have uncommitted changes — what you test may not be the committed code", pre: "Before you start", chat: "context", why: "Why", copyType: "type", inputRef: "input (by reference)", fills: "you fill in here", noRehearsal: "no rehearsal", testResult: "The test as a whole", noProfile: "This project has no live-round scenario yet",
     copy: "copy", copied: "copied", pass: "PASSED", fail: "FAILED", void: "DOESN'T COUNT", skip: "skip",
     observed: "What I saw on screen (required for FAILED / DOESN'T COUNT)", comment: "Comment (optional)", reason: "skip: one word",
     saved: "✓ saved", stale: "STALE — this test was re-run or its item re-delivered; do not run it as live",
@@ -191,7 +191,7 @@ const TL = {
   tr: { tab: "Canlı turlar", open: "Açık", done: "Tamamlanan", none: "Henüz canlı tur yok — canlı adımlarınızı hazırlayan oturum /keel-live-round ile yazar.",
     search: "Madde kimliği, tur veya başlık ara…", back: "← tüm turlar", est: "dk", rerunOf: "tekrarı:", supersededBy: "tekrarı yapıldı:",
     serving: "sunucu", nowServing: "sunucu şu an", codeDiff: "Test edilen kod, bu turun yazıldığı koddan farklı",
-    dirty: "uygulama yollarında commit edilmemiş değişiklik var", dirtyOnly: "Uygulama yollarında commit edilmemiş değişiklik var — test ettiğiniz, commit edilmiş kod olmayabilir", pre: "Başlamadan önce", chat: "bağlam", why: "Neden", copyType: "yaz", inputRef: "girdi (referans)", fills: "burayı siz doldurun", noRehearsal: "prova yok", testResult: "Testin bütünü",
+    dirty: "uygulama yollarında commit edilmemiş değişiklik var", dirtyOnly: "Uygulama yollarında commit edilmemiş değişiklik var — test ettiğiniz, commit edilmiş kod olmayabilir", pre: "Başlamadan önce", chat: "bağlam", why: "Neden", copyType: "yaz", inputRef: "girdi (referans)", fills: "burayı siz doldurun", noRehearsal: "prova yok", testResult: "Testin bütünü", noProfile: "Bu projenin canlı tur senaryosu henüz yok",
     copy: "kopyala", copied: "kopyalandı", pass: "GEÇTİ", fail: "KALDI", void: "SAYILMAZ", skip: "atla",
     observed: "Ekranda gördüğüm (KALDI / SAYILMAZ için zorunlu)", comment: "Yorum (isteğe bağlı)", reason: "atla: tek kelime neden",
     saved: "✓ kayıtlı", stale: "BAYAT — bu test yeniden koşuldu ya da maddesi yeniden teslim edildi; canlı diye koşmayın",
@@ -434,7 +434,8 @@ function live() {
   if (LV.error) return `<div class="card">${esc(LV.error)}</div>`;
   if (lstate.round && lvRound(lstate.round)) return roundView(lvRound(lstate.round));
   const R = LV.rounds || [];
-  if (!R.length) return `<div class="empty">${esc(LL().none)}</div>`;
+  const perr = LV.profile_error ? `<div class="lv-banner lv-grey">${esc(LL().noProfile)} — ${esc(LV.profile_error)}</div>` : "";
+  if (!R.length) return perr + `<div class="empty">${esc(LL().none)}</div>`;
   const q = lstate.q.toLowerCase();
   const hit = r => !q || [r.round.id, r.round.title, ...r.round.tests.flatMap(t => t.item_refs)].join(" ").toLowerCase().includes(q);
   const prog = r => { const n = r.round.tests.length, c = r.counts, m = c.pass + c.fail + c.void + c.skip;
@@ -442,7 +443,7 @@ function live() {
       <small class="muted">${m}/${n} ${esc(LL().marked)}</small>`; };
   const open = R.filter(r => r.state === "open" && hit(r));
   const rest = R.filter(r => r.state !== "open" && hit(r));
-  return `<div class="filters"><input data-lf="q" placeholder="${esc(LL().search)}" value="${esc(lstate.q)}" style="min-width:280px"></div>
+  return perr + `<div class="filters"><input data-lf="q" placeholder="${esc(LL().search)}" value="${esc(lstate.q)}" style="min-width:280px"></div>
     <h2>${esc(LL().open)} (${open.length})</h2>
     ${open.map(r => `<div class="card lv-round" data-round="${esc(r.round.id)}"><b>${esc(r.round.id)}</b> · ${esc(r.round.title)}
       <span class="muted"> · ~${r.round.est_minutes} ${esc(LL().est)} · ${r.round.tests.length} ${esc(LL().tests)}${r.round.parent ? ` · ${esc(LL().rerunOf)} ${esc(r.round.parent)}` : ""}</span>${prog(r)}</div>`).join("") || `<div class="muted">—</div>`}
@@ -475,14 +476,15 @@ function testCard(r, t) {
   const hist = r.verdicts.filter(x => x.test === t.id);
   const copyBtn = txt => `<button class="btn" data-copy="${esc(txt)}">${esc(LL().copy)}</button>`;
   const msg = lstate.msg[t.id];
-  const P = (LV && LV.profile) || {}, reh = t.rehearsal;
+  // labels frozen with the round win; the current profile only labels rounds written before them
+  const P = Object.keys(r.round.labels || {}).length ? r.round.labels : ((LV && LV.profile) || {}), reh = t.rehearsal;
   const ctx = t.context || t.chat_name, ctxLabel = P.context_label || LL().chat, copyLabel = P.copy_label || LL().copyType;
   return `<div class="card lv-test ${v && VCH[v.verdict] ? "v-" + v.verdict : ""} ${stale ? "stale" : ""}">
     <h3>${esc(t.id)} · ${esc(t.title)} ${v && VCH[v.verdict] ? `<span class="chip">${VCH[v.verdict]} ${esc(LL()[v.verdict])}</span>` : ""}</h3>
     ${stale ? `<div class="lv-banner lv-grey">${esc(LL().stale)}</div>` : ""}
     ${ctx ? `<div class="lv-type"><span class="muted" style="align-self:center">${esc(ctxLabel)}:</span><code>${esc(ctx)}</code>${copyBtn(ctx)}</div>` : ""}
     <div class="muted" style="font-size:13px"><b>${esc(LL().why)}:</b> ${esc(t.why)} ${t.item_refs.map(x => `<span class="chip">${esc(x)}</span>`).join(" ")}</div>
-    ${t.steps.map((s, i) => `<div class="lv-step"><b>${i + 1}.</b> ${esc(s.do)}
+    ${t.steps.map((s, i) => `<div class="lv-step"><b>${i + 1}.</b> ${s.kind ? `<span class="chip">${esc(s.kind)}</span> ` : ""}${esc(s.do)}
       ${s.type_text ? `<div class="lv-type"><span class="muted" style="align-self:center">${esc(copyLabel)}:</span><code>${esc(s.type_text)}</code>${copyBtn(s.type_text)}</div>` : ""}
       ${s.input_ref ? `<div class="lv-type"><span class="muted" style="align-self:center">${esc(LL().inputRef)}:</span><code>${esc(s.input_ref.id)}</code>${copyBtn(s.input_ref.id)}${s.input_ref.path ? `<span class="muted" style="align-self:center">${esc(s.input_ref.path)}</span>` : ""}</div>` : ""}
       ${s.owner_fills ? `<div class="lv-banner lv-grey">✍ ${esc(LL().fills)}: <b>${esc(s.owner_fills)}</b></div>` : ""}

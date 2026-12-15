@@ -40,21 +40,26 @@ be able to FAIL, a ✅ string never on the defect path, one writer per file — 
      dataset name), or `null` when tests carry none. `copy_label` — the copy box's verb
      (`type` · `run` · `open`).
    - `rehearsal` — `text` (two rehearsal inputs as text) · `ref` (by reference: inputs from a
-     held-out set, whose text must never land in a tracked file) · `not_applicable` + a
+     held-out set; `new` then REQUIRES `live_prewrite` — the model cannot tell held-out text
+     from any other text, only a scan that reads the set can keep it out of every field) ·
+     `not_applicable` + a
      `rehearsal_reason` (nothing in the product learns from or varies with the input — a
      deterministic page, a report). Decide it by asking "can a rehearsal teach the system the
      answer?" — an LLM, a cache, a memory, a search index: yes.
    - `preconditions` — what every round needs first (restart, seed data, a model, a flag); `new`
      adds them to each round.
    - `approved` — `"<owner> <YYYY-MM-DD>"`.
+   The round freezes the profile's labels when it is written, so a later profile edit never
+   relabels old rounds.
    Also set `live_app_paths` (whose uncommitted changes a mark records) and, if the project has a
    way to know a test went stale, `live_freshness` (contract below).
 1. **Rehearse every test first** (when the profile says `text` or `ref`) (rules §10.41, `/keel-continue` ROUTE): on the real stack, with TWO
    different inputs of the same shape — never the owner's own input (memories and caches learn from
    the rehearsal). Record them in `rehearsal.inputs`; the model refuses an input equal to a step's
    `type_text`. With `rehearsal: ref`, name them as `input_refs` (`{"id", "path"}` — the text stays
-   in its source) and give an owner input that comes from the same set as the step's `input_ref`:
-   refs are compared by id. Input 1 fails → the test goes back to its lane, not into the round. A behaviour you
+   in its source). An owner input that comes from the same set goes as the step's `input_ref`,
+   NEVER as `type_text`; refs are compared by source path + id (whitespace ignored). The leak scan
+   (`live_prewrite`) is what actually catches held-out text in any field — run on every `new`. Input 1 fails → the test goes back to its lane, not into the round. A behaviour you
    could not produce goes in with `"outcome": "not_produced"` — the page warns the owner it is
    unrehearsed, never presents it as an expected pass.
 2. **Write the draft** (`live.py schema` prints the full JSON schema). Leave `id` empty; test ids are
@@ -63,10 +68,13 @@ be able to FAIL, a ✅ string never on the defect path, one writer per file — 
      later look finds it. Only when the profile has a label.
    - `steps[]` — `do` (what to do) · `type_text` (EXACTLY what to type/run/open; the page copies
      it without decoration, so «» │ ` and invisible or line-break characters are refused) ·
-     `look` (where to look). A value the repo may not hold (a real account handle, a secret) is
-     NEVER written: the step says what the owner supplies in `owner_fills` and the page shows it
-     as a slot. A multi-turn test may give a step its own `pass_when` / `fail_when` /
-     `void_when` (same rules as the test's — a step with a ✅ must be able to FAIL).
+     `look` (where to look) · `kind` (optional: one of the profile's `step_kinds`, checked). A
+     value the repo may not hold (a real account handle, a secret) is NEVER written: the step
+     says WHAT the owner supplies in `owner_fills` (a description, never the value — nothing
+     can check that for you) and the page shows it as a highlighted note. A multi-turn test may
+     give a step its own `pass_when` + `fail_when` (+ optional `void_when`), under the test's
+     rules and checked against the test's own outcomes in both directions. The owner still marks
+     the TEST once; a failing step is reported in "what I saw".
    - `pass_when` and **`fail_when`** — both name the string on screen. `fail_when` is REQUIRED: a
      step that cannot fail is not a step. A «quoted literal» of `pass_when` may not also appear in
      `fail_when` / `void_when` (normalised for case, width and spaces) — that literal would pass on
@@ -94,7 +102,7 @@ be able to FAIL, a ✅ string never on the defect path, one writer per file — 
 Open rounds first with progress, then finished ones (searchable by item id, round or title). In a
 round: a red banner when the served code is not the round's commit or the app paths are dirty; the
 precondition checkboxes; per test the context and copy boxes (labelled by the profile), owner
-slots, per-step outcomes, the outcomes, and PASSED / FAILED / DOESN'T
+notes, per-step outcomes, the outcomes, and PASSED / FAILED / DOESN'T
 COUNT / skip — FAILED and DOESN'T COUNT need "what I saw on screen", skip needs a one-word reason.
 Every mark is appended with time, commit and dirtiness; the history shows all of them, the latest
 counts.

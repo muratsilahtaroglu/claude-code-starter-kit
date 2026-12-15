@@ -136,6 +136,12 @@ def _outcomes(where: str, pass_when: Optional[str], fail_when: Optional[str],
                              "cannot tell them apart" % (where, lit))
 
 
+def _refkey(r: "InputRef") -> tuple:
+    """Two refs are the same input when the SOURCE and the id match — whitespace never matters,
+    and the same id in two different sets is two different inputs."""
+    return (re.sub(r"\s+", "", norm(r.path)), re.sub(r"\s+", "", norm(r.id)))
+
+
 class InputRef(_M):
     """An input named by REFERENCE — its text stays where it lives (a held-out set, a fixture), so a
     tracked round file never burns it."""
@@ -165,16 +171,32 @@ class LiveProfile(_M):
                                          "(e.g. 'chat name', 'session'); null = tests carry none")
     copy_label: str = Field("type", description="label of a step's copy box: type / run / open")
     rehearsal: Literal["text", "ref", "not_applicable"] = Field(
-        ..., description="text: two rehearsal inputs as text · ref: by reference (held-out sets — "
-        "text must not land in a tracked file) · not_applicable: nothing learns or varies by input")
+        ..., description="text: two rehearsal inputs as text · ref: by reference (held-out sets; "
+        "`new` then REQUIRES a live_prewrite leak scan — only a scan that reads the set can keep "
+        "its text out of every field) · not_applicable: nothing learns or varies by input")
     rehearsal_reason: str = Field("", description="required when rehearsal is not_applicable")
     preconditions: List[str] = Field(default_factory=list, description="added to every round")
     approved: str = Field(..., description="'<owner> <YYYY-MM-DD>' — the owner approved this scenario")
+
+    @field_validator("copy_label", "context_label")
+    @classmethod
+    def _label(cls, v, info: ValidationInfo):
+        return None if v is None else _clean_line(v, info.field_name)
+
+    @field_validator("preconditions")
+    @classmethod
+    def _pre(cls, v):
+        return [_filled(x, "a profile precondition") for x in v]
 
     @model_validator(mode="after")
     def _ok(self):
         for name in ("product", "approved"):
             _filled(getattr(self, name), name)
+        if not re.fullmatch(r"\S.*\s\d{4}-\d{2}-\d{2}", self.approved.strip()):
+            raise ValueError("approved must be '<owner> <YYYY-MM-DD>' — who approved this scenario, when")
+        names = [norm(k.name) for k in self.step_kinds]
+        if not all(names) or len(set(names)) != len(names):
+            raise ValueError("step_kinds need distinct, non-blank names")
         if self.rehearsal == "not_applicable" and not norm(self.rehearsal_reason):
             raise ValueError("rehearsal not_applicable needs rehearsal_reason — why nothing here "
                              "learns from or varies with the input")
@@ -189,6 +211,7 @@ class Step(_M):
                                           "its text may not be in the repo")
     owner_fills: Optional[str] = Field(None, description="what the OWNER supplies here that the "
                                        "file may not hold (a real account, a secret) — shown as a slot")
+    kind: Optional[str] = Field(None, description="one of the profile's step_kinds names")
     look: str = Field("", description="where to look")
     pass_when: Optional[str] = Field(None, description="optional ✅ for THIS step (multi-turn tests)")
     fail_when: Optional[str] = Field(None, description="❌ for this step — required with pass_when")
@@ -232,7 +255,7 @@ class Rehearsal(_M):
         if bool(self.inputs) == bool(self.input_refs):
             raise ValueError("rehearsal needs exactly two DIFFERENT inputs — as text (inputs) OR by "
                              "reference (input_refs), not both")
-        keys = [norm(x) for x in self.inputs] or [norm(r.id) for r in self.input_refs]
+        keys = [norm(x) for x in self.inputs] or [_refkey(r) for r in self.input_refs]
         if len(keys) != 2 or len(set(keys)) != 2 or not all(keys):
             raise ValueError("rehearsal needs exactly two DIFFERENT non-empty inputs")
         return self
@@ -285,7 +308,22 @@ class LiveTest(_M):
         if _lenient(info):
             return self
         _outcomes(self.id, self.pass_when, self.fail_when, self.void_when)
+        for st in self.steps:   # a step ✅ must not sit on the TEST's defect path, nor the reverse
+            if st.pass_when or st.fail_when:
+                _outcomes("%s step %r" % (self.id, st.do[:40]), st.pass_when,
+                          " | ".join(x for x in (st.fail_when, self.fail_when) if x),
+                          " | ".join(x for x in (st.void_when, self.void_when) if x))
+                _outcomes(self.id, self.pass_when,
+                          " | ".join(x for x in (self.fail_when, st.fail_when) if x),
+                          " | ".join(x for x in (self.void_when, st.void_when) if x))
         prof = _profile(info)
+        if prof is not None:
+            kinds = {norm(k.name) for k in prof.step_kinds}
+            for st in self.steps:
+                if st.kind and norm(st.kind) not in kinds:
+                    raise ValueError("%s: step kind %r is not in this project's live_profile "
+                                     "step_kinds (%s)" % (self.id, st.kind,
+                                                          ", ".join(k.name for k in prof.step_kinds)))
         if prof is not None and self.context and not prof.context_label:
             raise ValueError("%s: this project's live_profile has no context_label — drop `context` "
                              "or add the label to the profile (with the owner)" % self.id)
@@ -309,9 +347,11 @@ class LiveTest(_M):
             if norm(x) in typed:
                 raise ValueError("%s: a rehearsal input equals the owner's type_text — rehearse on "
                                  "two OTHER inputs of the same shape" % self.id)
-        owner_refs = {norm(s.input_ref.id) for s in self.steps if s.input_ref}
+        owner_refs = [_refkey(s.input_ref) for s in self.steps if s.input_ref]
         for ref in r.input_refs:
-            if norm(ref.id) in owner_refs:
+            rp, rid = _refkey(ref)
+            # same id + same source; a ref without a path could be from either set: treat as same
+            if any(oid == rid and (op == rp or not op or not rp) for op, oid in owner_refs):
                 raise ValueError("%s: a rehearsal input_ref is the owner's own input — rehearse on "
                                  "two OTHER inputs" % self.id)
         return self
@@ -328,6 +368,9 @@ class LiveRound(_M):
     est_minutes: int = Field(..., ge=1, le=600)
     preconditions: List[str] = Field(default_factory=list)
     parent: Optional[str] = Field(None, description="the round this one re-runs or corrects")
+    labels: Dict[str, Optional[str]] = Field(default_factory=dict, description="the profile's labels "
+                                             "when written (context_label, copy_label) — frozen with "
+                                             "the round, so a later profile edit never relabels it")
     tests: List[LiveTest] = Field(..., min_length=1)
 
     @field_validator("title", "what")
@@ -540,11 +583,17 @@ def new_round(root: str, draft: dict, author: str, today: Optional[str] = None) 
     if draft.get("id"):
         raise ValueError("leave `id` empty — `new` allocates it")
     prof = load_profile(root, cfg)
+    if prof.rehearsal == "ref" and not cfg.get("live_prewrite"):
+        # the model cannot know which text is held-out; only a scan that reads the set can. In
+        # `ref` mode the scan is what keeps the set's text out of every field of a tracked round.
+        raise PermissionError("live_profile rehearses by reference (held-out inputs), so a "
+                              "live_prewrite leak scan is required — nothing written")
     ctx = {"profile": prof}
     pre = list(draft.get("preconditions") or [])
     have = {norm(x) for x in pre if isinstance(x, str)}
     pre = [x for x in prof.preconditions if norm(x) not in have] + pre   # the profile's come first
-    draft = dict(draft, preconditions=pre)
+    draft = dict(draft, preconditions=pre,
+                 labels={"context_label": prof.context_label, "copy_label": prof.copy_label})
     draft = dict(draft, author=author, date=draft.get("date") or today
                  or _dt.date.today().isoformat())
     try:
@@ -727,14 +776,13 @@ def snapshot(root: str) -> dict:
         return (r["round"]["date"], int(m.group(2)) if m else 0)
     opened = sorted((r for r in rounds if r["state"] == "open"), key=order, reverse=True)
     done = sorted((r for r in rounds if r["state"] != "open"), key=order, reverse=True)
+    prof, prof_err = None, ""
     try:
         prof = load_profile(root, cfg).model_dump()
     except NoProfile as exc:
-        prof = None
-        if rounds or cfg.get("live_profile"):
-            errors.append({"dir": ".claude/keel-board.json", "error": str(exc)})
-    return {"now_commit": head, "now_dirty": dirty, "profile": prof, "rounds": opened + done,
-            "errors": errors}
+        prof_err = str(exc)
+    return {"now_commit": head, "now_dirty": dirty, "profile": prof, "profile_error": prof_err,
+            "rounds": opened + done, "errors": errors}
 
 
 def git_add_line(root: str, d: str) -> Optional[str]:

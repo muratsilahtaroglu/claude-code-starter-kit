@@ -71,7 +71,10 @@ space-folded) · rehearsal inputs must be two different inputs, never the owner'
 behind by an invalid draft · `live_authors` · fail-closed `live_prewrite` · verdicts appended with
 the server's own identity, commit and app-path dirtiness · a child round makes unmarked tests STALE
 and the server refuses them (409) · POST guards (token, Host, Origin, content type, size) · the
-page and `/api/live` work without a board snapshot · `reserved_ports`. KIT-OWNED.
+page and `/api/live` work without a board snapshot · `reserved_ports` · the project's own
+scenario (`live_profile`: required, its rehearsal mode, frozen labels, step kinds; `ref` mode needs
+the leak scan) · inputs by reference · `owner_fills` · step-level outcomes · legacy `chat_name`
+rounds. KIT-OWNED.
 
 `test_keel_board.py` — the human work board (`/keel-board`, 72 cases: item-id spellings from the
 field (`me137r2`, `CO-LO r9`, `ka4/1`, `E-abs`) with git shas and plain words rejected · free-text

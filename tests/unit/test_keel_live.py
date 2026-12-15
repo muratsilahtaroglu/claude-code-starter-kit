@@ -686,3 +686,75 @@ def test_profile_cli_and_schema(proj, capsys):
     assert "rehearsal: text" in capsys.readouterr().out
     assert live.main(["--root", str(proj), "schema", "--profile"]) == 0
     assert "step_kinds" in capsys.readouterr().out
+
+
+# --- review of the profile (each pinned) ----------------------------------------------------------
+
+def test_ref_mode_requires_the_leak_scan(proj, tmp_path):
+    refs = {"input_refs": [{"id": "rv3:D1c"}, {"id": "rv3:D2a"}], "outcome": "produced"}
+    _cfg(proj, live_profile=dict(PROFILE, rehearsal="ref"))
+    with pytest.raises(PermissionError, match="leak scan"):
+        live.new_round(str(proj), _draft(tests=[_test(rehearsal=refs)]), "a", today="2026-12-15")
+    scan = tmp_path / "scan.py"
+    scan.write_text("import sys\nsys.exit(4 if 'HELD' in open(sys.argv[1]).read() else 0)\n")
+    _cfg(proj, live_profile=dict(PROFILE, rehearsal="ref"), live_prewrite=[sys.executable, str(scan)])
+    live.new_round(str(proj), _draft(tests=[_test(rehearsal=refs)]), "a", today="2026-12-15")
+    for leak in [{"why": "HELD text"}, {"steps": [{"do": "type", "type_text": "HELD"}]}]:
+        with pytest.raises(PermissionError, match="refused"):
+            live.new_round(str(proj), _draft(tests=[_test(rehearsal=refs, **leak)]), "a",
+                           today="2026-12-15")
+
+
+@pytest.mark.parametrize("owner,reh,ok", [
+    ({"id": "rv3 : D1c"}, [{"id": "rv3:D1c"}, {"id": "x"}], False),        # whitespace never hides it
+    ({"id": "D1", "path": "setA.jsonl"}, [{"id": "D1", "path": "setB.jsonl"}, {"id": "x"}], True),
+])
+def test_refs_compare_by_source_and_id(owner, reh, ok):
+    t = _test(steps=[{"do": "paste", "input_ref": owner}],
+              rehearsal={"input_refs": reh, "outcome": "produced"})
+    if ok:
+        live.LiveRound.model_validate(_draft(tests=[t]), context=_ctx(rehearsal="ref"))
+    else:
+        with pytest.raises(Exception, match="owner's own input"):
+            live.LiveRound.model_validate(_draft(tests=[t]), context=_ctx(rehearsal="ref"))
+
+
+@pytest.mark.parametrize("bad", [{"preconditions": [""]}, {"copy_label": "a\nb"},
+                                 {"context_label": ""}, {"approved": "yes"},
+                                 {"step_kinds": [{"name": "a", "means": "x"}, {"name": "A", "means": "y"}]}])
+def test_a_profile_is_checked_where_it_is_written(bad):
+    with pytest.raises(Exception):
+        live.LiveProfile.model_validate(dict(PROFILE, **bad))
+
+
+def test_step_kind_must_be_a_profile_kind():
+    ok = _test(steps=[{"do": "type", "kind": "message", "type_text": "x"}])
+    live.LiveRound.model_validate(_draft(tests=[ok]), context=_ctx())
+    bad = _test(steps=[{"do": "type", "kind": "page", "type_text": "x"}])
+    with pytest.raises(Exception, match="not in this project's"):
+        live.LiveRound.model_validate(_draft(tests=[bad]), context=_ctx())
+
+
+def test_labels_are_frozen_with_the_round(proj):
+    live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    _cfg(proj, live_profile=dict(PROFILE, context_label="session", copy_label="run"))
+    r = live.snapshot(str(proj))["rounds"][0]["round"]
+    assert r["labels"] == {"context_label": "chat name", "copy_label": "type"}
+
+
+@pytest.mark.parametrize("step,test_kw", [
+    ({"pass_when": "says «Hi»", "fail_when": "an error"}, {"fail_when": "«Hi» and then a crash"}),
+    ({"pass_when": "an answer", "fail_when": "shows «03-01→07-01 ratio» twice"}, {}),
+])
+def test_step_and_test_outcomes_are_checked_against_each_other(step, test_kw):
+    t = _test(steps=[dict({"do": "turn 1", "type_text": "hi"}, **step)], **test_kw)
+    with pytest.raises(Exception, match="also appears"):
+        live.LiveRound.model_validate(_draft(tests=[t]))
+
+
+def test_a_missing_profile_is_its_own_notice_not_an_unreadable_round(proj):
+    live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    _cfg(proj, live_profile=None)
+    snap = live.snapshot(str(proj))
+    assert snap["errors"] == [] and "step 0" in snap["profile_error"]
+    assert snap["rounds"][0]["round"]["id"] == "CT-1215-1"
