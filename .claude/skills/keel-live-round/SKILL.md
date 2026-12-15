@@ -66,6 +66,8 @@ be able to FAIL, a ✅ string never on the defect path, one writer per file — 
    short (`T1`, `T2`) and get the round prefix. Per test:
    - `context` — what the profile's `context_label` names (e.g. the chat or session to open), so a
      later look finds it. Only when the profile has a label.
+   - `continues` — the id (`T1`) of an EARLIER test of this round whose chat/session this one goes
+     on in; the page says "continues after T1". Never two tests sharing a context without it.
    - `steps[]` — `do` (what to do) · `type_text` (EXACTLY what to type/run/open; the page copies
      it without decoration, so «» │ ` and invisible or line-break characters are refused) ·
      `look` (where to look) · `kind` (optional: one of the profile's `step_kinds`, checked). A
@@ -91,7 +93,8 @@ be able to FAIL, a ✅ string never on the defect path, one writer per file — 
    fix or a re-run is a NEW round with `parent` — the old round's unmarked tests turn STALE (greyed,
    refused by the server).
 4. **Point, don't paste.** Tell the orchestrator (a worker) or the owner (the orchestrator) ONE line:
-   the round id + the page link `http://127.0.0.1:<port>/#<id>` (`make board`; the Live rounds tab
+   the round id + the page link `http://127.0.0.1:<port>/#<id>` (`make board`, `make board
+   PORT=N` when the default port is taken — the server prints a free one; the Live rounds tab
    works without a board snapshot). The round content is the file — never repeat it in chat.
 5. **Read the result back:** `python3 .claude/keel_board/live.py status <id>` — the latest mark per
    test with what the owner saw, any verdict given while a DIFFERENT commit was served (or the app
@@ -101,7 +104,9 @@ be able to FAIL, a ✅ string never on the defect path, one writer per file — 
 
 ## The page (Live rounds tab of `/keel-board`)
 Open rounds first with progress, then finished ones (searchable by item id, round or title). In a
-round: a red banner when the served code is not the round's commit or the app paths are dirty; the
+round: a red banner when the APP changed since the round was written (`live_app_paths` differ
+between the round's commit and now — a later commit that left them alone is only a grey note;
+without app paths any other commit is red) or the app paths are dirty; the
 precondition checkboxes; per test the context and copy boxes (labelled by the profile), owner
 notes, per-step outcomes, the outcomes, and PASSED / FAILED / DOESN'T
 COUNT / skip — FAILED and DOESN'T COUNT need "what I saw on screen", skip needs a one-word reason.

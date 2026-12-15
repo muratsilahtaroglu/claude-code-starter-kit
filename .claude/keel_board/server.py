@@ -216,6 +216,23 @@ def _ports(reserved) -> Optional[set]:
     return out
 
 
+def _free_port(start: int, reserved: set) -> Optional[int]:
+    """The next port after `start` that 127.0.0.1 can bind right now and is not reserved."""
+    import socket
+    for p in range(start + 1, min(start + 200, 65535)):
+        if p in reserved:
+            continue
+        s = socket.socket()
+        try:
+            s.bind(("127.0.0.1", p))
+            return p
+        except OSError:
+            continue
+        finally:
+            s.close()
+    return None
+
+
 def serve(root: str, port: int, snapshot: str, lang: str, reserved=()):
     ports = _ports(reserved)
     if ports is None:
@@ -236,8 +253,11 @@ def serve(root: str, port: int, snapshot: str, lang: str, reserved=()):
     try:
         httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(root, cache, port, lang, token))
     except OSError as exc:
+        free = _free_port(port, ports)
         print("[keel] cannot listen on 127.0.0.1:%d (%s) — pick another: --port N, or "
               "\"port\" in .claude/keel-board.json" % (port, exc.strerror or exc))
+        if free:
+            print("[keel] free now: make board PORT=%d   (or: board.py --port %d)" % (free, free))
         return 1
     print("[keel] work board: http://127.0.0.1:%d  (read-only board; live-round marks are the "
           "only write; Ctrl-C to stop)" % port)

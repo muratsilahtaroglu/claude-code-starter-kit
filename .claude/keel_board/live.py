@@ -287,6 +287,8 @@ class LiveTest(_M):
     title: str
     context: Optional[str] = Field(None, description="the copyable context the profile labels "
                                    "(context_label) — e.g. the name of the chat/session to open")
+    continues: Optional[str] = Field(None, description="the id of an EARLIER test in this round "
+                                     "whose context this one continues (same chat/session, after it)")
     why: str = Field(..., description="the item and what was wrong — why this is being tested")
     item_refs: List[str] = Field(default_factory=list)
     steps: List[Step] = Field(..., min_length=1)
@@ -405,6 +407,9 @@ class LiveRound(_M):
         for t in self.tests:
             if t.id in seen:
                 raise ValueError("duplicate test id %s" % t.id)
+            if t.continues and t.continues not in seen:
+                raise ValueError("%s continues %r — not an earlier test of this round" % (t.id,
+                                                                                       t.continues))
             seen.add(t.id)
             if self.id and not t.id.startswith(self.id + "-T"):
                 raise ValueError("test id %s does not start with %s-T" % (t.id, self.id))
@@ -456,6 +461,34 @@ def _git(root, *args):
         return r.stdout.strip() if r.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         return ""
+
+
+def app_changed(root: str, cfg: dict, a: str, b: str, cache: Optional[dict] = None):
+    """Did the APP change between commits a and b? False when they are the same commit or the
+    live_app_paths are identical in both; True when they differ; None when it cannot be told (no
+    app paths configured, an unknown commit). A round committed after it was written moves HEAD
+    without touching the app — comparing commits alone would make the red banner fire on every
+    round and teach the owner to ignore it."""
+    if not a or not b:
+        return None
+    if a.startswith(b[:7]) or b.startswith(a[:7]):
+        return False
+    paths = [p for p in (cfg.get("live_app_paths") or []) if isinstance(p, str) and p]
+    if not paths:
+        return None
+    key = (a, b)
+    if cache is not None and key in cache:
+        return cache[key]
+    try:
+        rc = subprocess.run(["git", "-C", root, "diff", "--quiet", a, b, "--", *paths],
+                            capture_output=True, timeout=20,
+                            env=dict(os.environ, GIT_OPTIONAL_LOCKS="0")).returncode
+        out = {0: False, 1: True}.get(rc)
+    except (OSError, subprocess.SubprocessError):
+        out = None
+    if cache is not None:
+        cache[key] = out
+    return out
 
 
 def serving_state(root: str, cfg: dict):
@@ -632,8 +665,10 @@ def new_round(root: str, draft: dict, author: str, today: Optional[str] = None) 
     final, tmp = os.path.join(d, "round.json"), os.path.join(d, ".round.json.tmp")
     try:
         draft["id"] = rid
-        draft["tests"] = [dict(t, id="%s-%s" % (rid, t["id"]) if not str(t["id"]).startswith(rid)
-                               else t["id"]) for t in draft["tests"]]
+        pref = lambda x: x if (x is None or str(x).startswith(rid)) else "%s-%s" % (rid, x)  # noqa: E731
+        draft["tests"] = [dict(t, id=pref(t["id"]),
+                               **({"continues": pref(t["continues"])} if t.get("continues") else {}))
+                          for t in draft["tests"]]
         body = LiveRound.model_validate(draft, context=ctx).model_dump_json(indent=1) + "\n"
         with open(tmp, "x", encoding="utf-8") as fh:
             fh.write(body)
@@ -762,6 +797,7 @@ def snapshot(root: str) -> dict:
                        "verdicts": read_verdicts(os.path.join(live_root(root), name,
                                                               "verdicts.jsonl"))})
     by_id = {r["round"]["id"]: r for r in rounds}
+    diffs: dict = {}
     seen: Dict[str, List[str]] = {}
     for r in rounds:
         seen.setdefault(r["round"]["id"], []).append(r["dir"])
@@ -788,6 +824,11 @@ def snapshot(root: str) -> dict:
         r["state"] = ("open" if counts["open"] else
                       "stale" if counts["stale"] == len(rnd["tests"]) else "done")
         r["parent_known"] = bool(rnd.get("parent") in by_id) if rnd.get("parent") else None
+        # the app — not the commit — decides the red banner (and a mark's "served other code")
+        r["app_changed"] = app_changed(root, cfg, rnd.get("serving_commit", ""), head or "", diffs)
+        for v in r["verdicts"]:
+            v["app_changed"] = app_changed(root, cfg, rnd.get("serving_commit", ""),
+                                           v.get("serving_commit", ""), diffs)
     def order(r):
         m = ROUND_ID.match(r["round"]["id"])
         return (r["round"]["date"], int(m.group(2)) if m else 0)
@@ -885,9 +926,14 @@ def main(argv=None) -> int:
         extra = ""
         if v:
             extra = " — %s" % (v.get("observed") or v.get("reason") or "")
-            if v.get("serving_commit") and r["round"]["serving_commit"] and not \
-                    v["serving_commit"].startswith(r["round"]["serving_commit"][:7]):
-                extra += "  [served %s, round says %s]" % (v["serving_commit"], r["round"]["serving_commit"])
+            if v.get("app_changed") or (v.get("app_changed") is None and v.get("serving_commit")
+                                        and r["round"]["serving_commit"] and not
+                                        v["serving_commit"].startswith(r["round"]["serving_commit"][:7])):
+                extra += "  [app %s: served %s, round says %s]" % (
+                    "changed" if v.get("app_changed") else "may differ", v["serving_commit"],
+                    r["round"]["serving_commit"])
+            if v.get("serving_dirty"):
+                extra += "  [app paths had uncommitted changes]"
             if v.get("comment"):
                 extra += "  // %s" % v["comment"]
         print("  %-16s %-6s %s%s" % (t["id"], mark, t["title"][:50], extra[:300]))

@@ -186,7 +186,7 @@ const TL = {
     observed: "What I saw on screen (required for FAILED / DOESN'T COUNT)", comment: "Comment (optional)", reason: "skip: one word",
     saved: "✓ saved", stale: "STALE — this test was re-run or its item re-delivered; do not run it as live",
     notProduced: "could not be produced in rehearsal — NOT an expected PASS", history: "history",
-    servedOther: "marked while the server ran", tests: "tests", errors: "Unreadable rounds", marked: "marked",
+    servedOther: "marked while the server ran", continues: "continues in the same context, after", sameApp: "A different commit, but the app paths are unchanged since this round was written", tests: "tests", errors: "Unreadable rounds", marked: "marked",
     st: { open: "open", done: "done", stale: "stale" } },
   tr: { tab: "Canlı turlar", open: "Açık", done: "Tamamlanan", none: "Henüz canlı tur yok — canlı adımlarınızı hazırlayan oturum /keel-live-round ile yazar.",
     search: "Madde kimliği, tur veya başlık ara…", back: "← tüm turlar", est: "dk", rerunOf: "tekrarı:", supersededBy: "tekrarı yapıldı:",
@@ -196,7 +196,7 @@ const TL = {
     observed: "Ekranda gördüğüm (KALDI / SAYILMAZ için zorunlu)", comment: "Yorum (isteğe bağlı)", reason: "atla: tek kelime neden",
     saved: "✓ kayıtlı", stale: "BAYAT — bu test yeniden koşuldu ya da maddesi yeniden teslim edildi; canlı diye koşmayın",
     notProduced: "provada üretilemedi — beklenen PASS değil", history: "geçmiş",
-    servedOther: "işaretlendiğinde sunucu", tests: "test", errors: "Okunamayan turlar", marked: "işaretli",
+    servedOther: "işaretlendiğinde sunucu", continues: "aynı bağlamda devam eder, şu testten sonra:", sameApp: "Farklı commit, ama bu tur yazıldığından beri uygulama yolları değişmedi", tests: "test", errors: "Okunamayan turlar", marked: "işaretli",
     st: { open: "açık", done: "bitti", stale: "bayat" } },
 };
 const LL = () => TL[lang];
@@ -456,10 +456,14 @@ function live() {
 function sameCommit(a, b) { return !a || !b || a.slice(0, 7) === b.slice(0, 7); }
 function roundView(r) {
   const R = r.round, lt = r.latest || {};
-  const diff = !sameCommit(LV.now_commit, R.serving_commit);
+  // the APP decides red: a later commit that left the app paths alone is only a grey note
+  const commitDiff = !sameCommit(LV.now_commit, R.serving_commit);
+  const diff = r.app_changed === true || (r.app_changed == null && commitDiff);
   const dirtyOnly = !diff && LV.now_dirty;
-  const banner = diff ? `<div class="lv-banner lv-red">⚠ ${esc(LL().codeDiff)}: ${esc(LL().serving)} <b>${esc(R.serving_commit || "?")}</b> → ${esc(LL().nowServing)} <b>${esc(LV.now_commit || "?")}</b>${LV.now_dirty ? " · " + esc(LL().dirty) : ""}</div>`
-    : dirtyOnly ? `<div class="lv-banner lv-red">⚠ ${esc(LL().dirtyOnly)} (${esc(LV.now_commit || "?")})</div>` : "";
+  const sameApp = commitDiff && r.app_changed === false && !LV.now_dirty
+    ? `<div class="lv-banner lv-grey">${esc(LL().sameApp)}: <b>${esc(R.serving_commit)}</b> → <b>${esc(LV.now_commit || "?")}</b></div>` : "";
+  const banner = sameApp + (diff ? `<div class="lv-banner lv-red">⚠ ${esc(LL().codeDiff)}: ${esc(LL().serving)} <b>${esc(R.serving_commit || "?")}</b> → ${esc(LL().nowServing)} <b>${esc(LV.now_commit || "?")}</b>${LV.now_dirty ? " · " + esc(LL().dirty) : ""}</div>`
+    : dirtyOnly ? `<div class="lv-banner lv-red">⚠ ${esc(LL().dirtyOnly)} (${esc(LV.now_commit || "?")})</div>` : "");
   const sup = r.superseded_by.length ? `<div class="lv-banner lv-grey">${esc(LL().supersededBy)} ${r.superseded_by.map(x => `<span class="link" data-round="${esc(x)}">${esc(x)}</span>`).join(", ")}</div>` : "";
   const pre = R.preconditions.map((p, i) => { const v = lt["pre:" + i]; const on = v && v.verdict === "checked";
     return `<label style="display:block;margin:3px 0"><input type="checkbox" data-pre="${i}" ${on ? "checked" : ""}> ${esc(p)}</label>`; }).join("");
@@ -482,6 +486,7 @@ function testCard(r, t) {
   return `<div class="card lv-test ${v && VCH[v.verdict] ? "v-" + v.verdict : ""} ${stale ? "stale" : ""}">
     <h3>${esc(t.id)} · ${esc(t.title)} ${v && VCH[v.verdict] ? `<span class="chip">${VCH[v.verdict]} ${esc(LL()[v.verdict])}</span>` : ""}</h3>
     ${stale ? `<div class="lv-banner lv-grey">${esc(LL().stale)}</div>` : ""}
+    ${t.continues ? `<div class="lv-banner lv-grey">↪ ${esc(LL().continues)} <b>${esc(t.continues)}</b></div>` : ""}
     ${ctx ? `<div class="lv-type"><span class="muted" style="align-self:center">${esc(ctxLabel)}:</span><code>${esc(ctx)}</code>${copyBtn(ctx)}</div>` : ""}
     <div class="muted" style="font-size:13px"><b>${esc(LL().why)}:</b> ${esc(t.why)} ${t.item_refs.map(x => `<span class="chip">${esc(x)}</span>`).join(" ")}</div>
     ${t.steps.map((s, i) => `<div class="lv-step"><b>${i + 1}.</b> ${s.kind ? `<span class="chip">${esc(s.kind)}</span> ` : ""}${esc(s.do)}
@@ -505,7 +510,7 @@ function testCard(r, t) {
       <button class="btn skip ${v && v.verdict === "skip" ? "on" : ""}" data-v="skip" ${stale ? "disabled" : ""}>${VCH.skip} ${esc(LL().skip)}</button>
       ${msg ? `<span class="lv-msg ${msg.ok ? "lv-ok" : "lv-err"}">${esc(msg.text)}</span>` : ""}
     </div>
-    ${hist.length ? `<div class="lv-hist">${esc(LL().history)}: ${hist.map(h => `${esc((h.at || "").replace("T", " ").slice(0, 16))} ${VCH[h.verdict] || ""} ${esc(LL()[h.verdict] || h.verdict)}${h.observed ? " — “" + esc(h.observed) + "”" : ""}${h.comment ? " // " + esc(h.comment) : ""}${!sameCommit(h.serving_commit, r.round.serving_commit) || h.serving_dirty ? ` <span class="lv-err">[${esc(LL().servedOther)} ${esc(h.serving_commit || "?")}${h.serving_dirty ? "*" : ""}]</span>` : ""}`).join(" · ")}</div>` : ""}
+    ${hist.length ? `<div class="lv-hist">${esc(LL().history)}: ${hist.map(h => `${esc((h.at || "").replace("T", " ").slice(0, 16))} ${VCH[h.verdict] || ""} ${esc(LL()[h.verdict] || h.verdict)}${h.observed ? " — “" + esc(h.observed) + "”" : ""}${h.comment ? " // " + esc(h.comment) : ""}${h.app_changed === true || (h.app_changed == null && !sameCommit(h.serving_commit, r.round.serving_commit)) || h.serving_dirty ? ` <span class="lv-err">[${esc(LL().servedOther)} ${esc(h.serving_commit || "?")}${h.serving_dirty ? "*" : ""}]</span>` : ""}`).join(" · ")}</div>` : ""}
   </div>`;
 }
 async function post(round, test, verdict, extra) {

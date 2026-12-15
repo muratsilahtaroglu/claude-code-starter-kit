@@ -73,10 +73,10 @@ context-cost:  ## Where the tokens go, per agent (from session transcripts) → 
 	# (e.g. `make context-cost SINCE=2026-12-01`) — measure before cutting memory files (rules §10.37).
 	@python3 .claude/context-cost.py $(if $(SINCE),--since $(SINCE)) $(if $(UNTIL),--until $(UNTIL))
 
-board:  ## Work board for humans: serve the LAST snapshot at 127.0.0.1 (refresh it with /keel-board)
+board:  ## Work board for humans: serve the LAST snapshot at 127.0.0.1 (refresh it with /keel-board; PORT=N)
 	# Read-only page over .keel/board.json — version/phase, who assigned each item, who did which
 	# part, unplanned work. The snapshot changes only when /keel-board (or `make board-json`) runs.
-	@PY=.venv/bin/python; [ -x "$$PY" ] || PY=python3; "$$PY" .claude/keel_board/board.py
+	@PY=.venv/bin/python; [ -x "$$PY" ] || PY=python3; "$$PY" .claude/keel_board/board.py $(if $(PORT),--port $(PORT))
 
 board-json:  ## Rebuild the work-board snapshot (.keel/board.json) + print its summary
 	@PY=.venv/bin/python; [ -x "$$PY" ] || PY=python3; "$$PY" .claude/keel_board/board.py --refresh --summary

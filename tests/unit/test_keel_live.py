@@ -802,3 +802,46 @@ def test_a_missing_profile_is_its_own_notice_not_an_unreadable_round(proj):
     snap = live.snapshot(str(proj))
     assert snap["errors"] == [] and "step 0" in snap["profile_error"]
     assert snap["rounds"][0]["round"]["id"] == "CT-1215-1"
+
+
+# --- the first field round (chained tests, a banner that cries wolf, a busy port) -----------------
+
+def test_a_test_may_continue_an_earlier_one(proj):
+    t2 = _test(id="T2", continues="T1", title="second turn")
+    p = live.new_round(str(proj), _draft(tests=[_test(), t2]), "a", today="2026-12-15")
+    assert json.loads(Path(p).read_text())["tests"][1]["continues"] == "CT-1215-1-T1"
+    for bad in ["T2", "T9"]:                                    # itself / later / unknown
+        with pytest.raises(Exception, match="not an earlier test"):
+            live.LiveRound.model_validate(_draft(tests=[_test(), _test(id="T2", continues=bad)]))
+    with pytest.raises(Exception, match="not an earlier test"):
+        live.LiveRound.model_validate(_draft(tests=[_test(continues="T2"), _test(id="T2")]))
+
+
+def test_the_app_not_the_commit_decides_the_banner(proj):
+    _cfg(proj, live_app_paths=["app"])
+    _git(proj, "add", "-A")
+    _git(proj, "commit", "-qm", "cfg")
+    live.new_round(str(proj), _draft(), "a", today="2026-12-15")
+    live.append_verdict(str(proj), live.Verdict(round="CT-1215-1", test="pre:0", verdict="checked"))
+    _git(proj, "add", "-A")
+    _git(proj, "commit", "-qm", "the round itself")             # HEAD moves, app untouched
+    r = live.snapshot(str(proj))["rounds"][0]
+    assert r["app_changed"] is False
+    (proj / "app" / "x.py").write_text("changed\n")
+    _git(proj, "commit", "-qam", "app change")
+    r = live.snapshot(str(proj))["rounds"][0]
+    assert r["app_changed"] is True
+    _cfg(proj)                                                   # no app paths: cannot tell
+    assert live.snapshot(str(proj))["rounds"][0]["app_changed"] is None
+
+
+def test_a_busy_port_prints_a_free_one(tmp_path, capsys):
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen(1)
+    try:
+        assert server.serve(str(tmp_path), s.getsockname()[1], str(tmp_path / "x.json"), "en") == 1
+    finally:
+        s.close()
+    assert "make board PORT=" in capsys.readouterr().out
