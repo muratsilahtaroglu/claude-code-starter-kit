@@ -49,7 +49,8 @@ surface update is folded into that checkpoint; after a checkpoint (with a transc
 written by ANY tool other than Edit/Write/MultiEdit/NotebookEdit — Bash, sed -i, a formatter, make,
 an MCP file tool — counts only once committed, and a path dirty at the checkpoint re-written that way
 and committed is not seen at all; an orchestrator committing a lane's new files after its checkpoint
-is nudged for them (errs toward a nudge); `git -C $(…) commit` with an
+is nudged for them, and without a transcript a path written then reverted keeps nudging until the
+next update (both err toward a nudge); `git -C $(…) commit` with an
 unquoted substitution and options longer than the 400-char window are missed; a transcript rewritten
 IN PLACE (same inode) resumes at the old offset — transcripts are append-only as observed; a `git commit` that failed still counts (annoying, never unsafe); sessions sharing ONE worktree see each
 other's uncommitted writes as work until the first checkpoint (always, without a transcript), and
