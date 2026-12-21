@@ -31,13 +31,15 @@ Not counted: another TEAM agent's `reports/team/<other>/**` except its `memory.m
 orchestrator's to write); `scratch/**` when the surface is HANDOVER; what the hooks write.
 SURFACE updated = its CONTENT differs from the sha256 taken at baseline (HANDOVER.md and every
 `reports/team/*/board.md`): not "dirty", not "in a commit" — neither says whose change it was.
+A surface update is a CHECKPOINT: the check that sees it re-stamps the surface, the tree and HEAD and
+clears the recorded work, so work AFTER it nudges again until the next update.
 
 Paths are PROJECT-relative (a project in a repo subdirectory works). Store: `<git-dir>/keel/
 session-tree/` — never dirties the tree, one per worktree. nobase when: no baseline or an older-schema
 one · more than MAX_ENTRIES status entries (a huge untracked tree cost 1.1 s per turn).
 Known limits: a commit made through a script, `make` or a git alias is invisible to the call
-regex (Edit/Write paths and uncommitted writes are still seen); once the surface changed, later work
-in the same session reads quiet (as the old dirty-HANDOVER rule did); `git -C $(…) commit` with an
+regex (Edit/Write paths and uncommitted writes are still seen); work done in the SAME turn after the
+surface update is folded into that checkpoint; `git -C $(…) commit` with an
 unquoted substitution and options longer than the 400-char window are missed; a transcript rewritten
 IN PLACE (same inode) resumes at the old offset — transcripts are append-only as observed; a `git commit` that failed still counts (annoying, never unsafe); sessions sharing ONE worktree see each
 other's uncommitted writes as work, and another session's HANDOVER edit as this one's update; a pull
@@ -390,22 +392,34 @@ def _work(root, sid, transcript):
     return {k for k in out if not IGNORED.match(k)}
 
 
+def _checkpoint(p, base, root, surface, sha):
+    """The surface moved: what came before is written down, so the session starts counting again
+    from HERE. Without it one update silenced a session for good — team sessions keep one id for
+    days across dozens of compacts (field: a single HANDOVER/board update on day one, then zero
+    nudges and no gate for six days while every lane kept working)."""
+    try:
+        entries = _entries(root)
+    except _TooMany:
+        return
+    base["surfaces"] = dict(base.get("surfaces", {}), **{surface: sha})
+    base.update(entries=entries, head=_head(root), paths=[], history=False)
+    _save(p, base)
+
+
 def check(root, sid, surface, agent="", transcript=""):
-    p = _path(root, sid)
-    base = None
-    if p and os.path.exists(p):
-        with open(p) as fh:
-            base = json.load(fh)
     ch = _work(root, sid, transcript)
     if ch is None:
         return "nobase"
+    p = _path(root, sid)
+    with open(p) as fh:                     # re-read AFTER _work: it advances the offsets on disk
+        base = json.load(fh)
+    sha = _sha(os.path.join(root, surface))
+    if sha != base.get("surfaces", {}).get(surface, "absent"):
+        _checkpoint(p, base, root, surface, sha)
+        return "quiet"
     team = _team_names(root)
     work = {k for k in ch if k != surface and not _not_mine(k, agent, surface, team)}
-    if not work:
-        return "quiet"
-    if _sha(os.path.join(root, surface)) != base.get("surfaces", {}).get(surface, "absent"):
-        return "quiet"
-    return "stale"
+    return "stale" if work else "quiet"
 
 
 def main(argv):

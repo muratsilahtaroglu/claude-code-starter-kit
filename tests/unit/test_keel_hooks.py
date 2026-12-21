@@ -1558,6 +1558,43 @@ def test_a_session_that_changed_work_is_nudged_and_gated_until_handover_moves(tm
     assert _gate(p, "sid-lead")[0] == ALLOW
 
 
+def test_work_after_a_handover_update_nudges_and_gates_again(tmp_path):
+    """Field: one update on day one silenced a long-lived team session for six days (0 nudges)."""
+    p = _session_project(tmp_path)
+    _start(p, "sid-lead")
+    (p / "work.py").write_text("x = 1\n")
+    (p / "HANDOVER.md").write_text("# HANDOVER\n- (a) did work\n")
+    assert "systemMessage" not in _stop(p, "sid-lead")          # the update is the checkpoint
+    assert "systemMessage" not in _stop(p, "sid-lead")          # nothing new since: still quiet
+    (p / "work.py").write_text("x = 2\n")                      # later work, same session id
+    assert "HANDOVER.md was not updated" in _stop(p, "sid-lead")
+    assert _gate(p, "sid-lead")[0] == BLOCK
+    (p / "HANDOVER.md").write_text("# HANDOVER\n- (a) did more work\n")
+    assert "systemMessage" not in _stop(p, "sid-lead")
+    assert _gate(p, "sid-lead")[0] == ALLOW
+
+
+def test_a_commit_after_a_handover_update_nudges_again(tmp_path):
+    p = _tr_project(tmp_path)
+    _start(p, "sid-lead")
+    (p / "HANDOVER.md").write_text("# HANDOVER\n- (a) did work\n")
+    assert "systemMessage" not in _stop(p, "sid-lead")
+    _tool(p, "Bash", command="git commit -qm later")
+    assert "HANDOVER.md was not updated" in _stop(p, "sid-lead")
+
+
+def test_a_worker_is_nudged_again_after_its_board_moved(tmp_path):
+    p = _session_project(tmp_path)
+    _start(p, "sid-bob")
+    board = p / "reports" / "team" / "bob" / "board.md"
+    board.parent.mkdir(parents=True)
+    board.write_text("# bob\n- did work\n")
+    (p / "work.py").write_text("x = 1\n")
+    assert "systemMessage" not in _stop(p, "sid-bob")
+    (p / "work.py").write_text("x = 2\n")
+    assert "reports/team/bob/board.md was not updated" in _stop(p, "sid-bob")
+
+
 def test_a_handover_committed_in_this_session_counts_as_updated(tmp_path):
     """The 09:42 commit / 09:47 compact case: clean in the tree is not untouched."""
     p = _session_project(tmp_path)
