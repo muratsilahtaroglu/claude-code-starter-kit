@@ -25,7 +25,8 @@ another — a pull read as work, an expired reflog entry hid a commit, a branch 
 `<stem>/subagents/*.jsonl` — is read INCREMENTALLY from per-file byte offsets (a transcript reaches
 tens of MB; at most READ_CAP per file per check). A fresh session's transcript does not exist yet
 at SessionStart, so a missing file starts at offset 0. No transcript
-(old CLI, unreadable file) -> any HEAD move counts as work: conservative, a pull then nudges.
+(old CLI, unreadable file) -> any HEAD move counts as work: conservative, a pull then nudges (after
+a checkpoint: only the paths it committed that were not dirty at the checkpoint).
 
 Not counted: another TEAM agent's `reports/team/<other>/**` except its `memory.md` (the
 orchestrator's to write); `scratch/**` when the surface is HANDOVER; what the hooks write.
@@ -44,9 +45,11 @@ session-tree/` — never dirties the tree, one per worktree. nobase when: no bas
 one · more than MAX_ENTRIES status entries (a huge untracked tree cost 1.1 s per turn).
 Known limits: a commit made through a script, `make` or a git alias is invisible to the call
 regex (Edit/Write paths and uncommitted writes are still seen); work done in the SAME turn after the
-surface update is folded into that checkpoint; after a checkpoint, a file written by Bash (not
-Edit/Write) and left uncommitted is not seen, nor a path dirty at the checkpoint re-written by Bash
-and committed; `git -C $(…) commit` with an
+surface update is folded into that checkpoint; after a checkpoint (with a transcript), a file
+written by ANY tool other than Edit/Write/MultiEdit/NotebookEdit — Bash, sed -i, a formatter, make,
+an MCP file tool — counts only once committed, and a path dirty at the checkpoint re-written that way
+and committed is not seen at all; an orchestrator committing a lane's new files after its checkpoint
+is nudged for them (errs toward a nudge); `git -C $(…) commit` with an
 unquoted substitution and options longer than the 400-char window are missed; a transcript rewritten
 IN PLACE (same inode) resumes at the old offset — transcripts are append-only as observed; a `git commit` that failed still counts (annoying, never unsafe); sessions sharing ONE worktree see each
 other's uncommitted writes as work until the first checkpoint (always, without a transcript), and
@@ -388,8 +391,12 @@ def _work(root, sid, transcript):
         out = set()
     else:
         # No record: new or rewritten paths only — one that LEFT the status list was committed or
-        # reverted, not written (the approved handover commit right after the checkpoint).
+        # reverted, not written (the approved handover commit right after the checkpoint). Kept in
+        # `paths`, so committing a rewrite of a path dirty AT the checkpoint still counts (review).
         out = {k for k in now if now[k] != was.get(k)}
+        if out - set(base.get("paths", [])):
+            base["paths"] = sorted(set(base.get("paths", [])) | out)
+            _save(p, base)
     head_moved = False
     if tr and offsets is not None:
         if tr != base.get("transcript"):
@@ -439,20 +446,36 @@ def _checkpoint(p, base, root, surface, sha):
     _save(p, base)
 
 
+LOCK_WAIT = 10.0  # seconds: a queued hook must answer inside the CLI's hook timeout
+
+
 def _lock(p):
     """One check at a time per session: the PreCompact hooks run in PARALLEL, and a checkpoint
     landing between another check's work scan and its surface read gave a false STALE-DISK (review
-    finding). POSIX only; elsewhere the window stays (rare, and only ever errs toward a nudge)."""
+    finding). Bounded wait: past LOCK_WAIT the check runs unlocked rather than time out silently.
+    POSIX only; elsewhere the window stays (rare, and only ever errs toward a nudge)."""
     try:
         import fcntl
         fd = os.open(p + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
     except (ImportError, OSError):
         return None
+    end = time.time() + LOCK_WAIT
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.time() >= end:
+                os.close(fd)
+                return None
+            time.sleep(0.05)
+        except OSError:
+            os.close(fd)
+            return None
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        os.utime(p + ".lock")       # a live session's lock is never swept as 30 days old
     except OSError:
-        os.close(fd)
-        return None
+        pass
     return fd
 
 

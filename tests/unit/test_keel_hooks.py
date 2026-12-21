@@ -1602,6 +1602,19 @@ def test_committing_the_handover_after_the_checkpoint_is_not_new_work(tmp_path):
         assert _gate(p, "sid-lead")[0] == ALLOW, with_transcript
 
 
+def test_without_a_transcript_a_rewrite_of_a_checkpointed_path_still_counts_once_committed(tmp_path):
+    p = _session_project(tmp_path, old_dirt=0)
+    _start(p, "sid-lead")
+    (p / "w.py").write_text("x = 1\n")
+    (p / "HANDOVER.md").write_text("# HANDOVER\n- (a) w\n")
+    assert "systemMessage" not in _stop(p, "sid-lead")          # checkpoint, w.py dirty at it
+    (p / "w.py").write_text("x = 2  # new work\n")
+    assert "HANDOVER.md was not updated" in _stop(p, "sid-lead")
+    _commit(p, "w.py", msg="w")
+    assert "HANDOVER.md was not updated" in _stop(p, "sid-lead")
+    assert _gate(p, "sid-lead")[0] == BLOCK
+
+
 def test_after_a_checkpoint_another_lane_s_write_is_not_this_session_s_work(tmp_path):
     """Shared worktree: the orchestrator must not be nudged by a worker's src write."""
     p = _tr_project(tmp_path)
