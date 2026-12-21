@@ -11,7 +11,9 @@
 # the command. Rules 1-4 depend ONLY on the json parse: a missing/broken helper, or one that
 # overruns 2 s, answers rule 5 "no" — it never switches the other rules off.
 parsed="$(python3 -c 'import sys, json
-t = json.load(sys.stdin).get("tool_input", {})
+d = json.load(sys.stdin)
+t = d.get("tool_input", {})
+sid = str(d.get("session_id", "") or "").replace("\n", "")
 c = t.get("command", "") or ""
 w = "0"
 import signal
@@ -28,11 +30,15 @@ except BaseException:
 finally:
     if armed:
         signal.alarm(0)
-print(w); print(c)' "$(dirname "$0")" 2>/dev/null)" \
+print(w); print(sid); print(c)' "$(dirname "$0")" 2>/dev/null)" \
   || echo "block-dangerous.sh: could not parse hook input — allowing (check python3)" >&2
+# Line 1 = wait-loop flag, line 2 = session id (for the telemetry @agent tag), the rest = the command.
 waitloop="${parsed%%$'\n'*}"
-cmd="${parsed#*$'\n'}"
-[ "$cmd" = "$parsed" ] && cmd=""
+rest="${parsed#*$'\n'}"
+[ "$rest" = "$parsed" ] && rest=""
+sid="${rest%%$'\n'*}"
+cmd="${rest#*$'\n'}"
+[ "$cmd" = "$rest" ] && cmd=""
 [ -z "$cmd" ] && exit 0
 
 block() {
@@ -40,8 +46,12 @@ block() {
   # Telemetry only from a REAL invocation: Claude Code exports CLAUDE_PROJECT_DIR to every hook,
   # an ad-hoc probe does not. Defaulting to "." let probe runs pollute the live log (2026-08-19).
   # The BLOCK itself never depends on this — the guard is below, unconditional.
-  [ -n "${CLAUDE_PROJECT_DIR:-}" ] && \
-    echo "$(date '+%F %T') block-dangerous BLOCK: $1" >> "${CLAUDE_PROJECT_DIR}/.claude/ritual-log" 2>/dev/null || true
+  # Tagged with the session's @agent (agent teams), so a BLOCK can be traced to the lane that tried it.
+  if [ -n "${CLAUDE_PROJECT_DIR:-}" ]; then
+    ag=""
+    [ -n "$sid" ] && ag="$(grep -m1 -F "${sid} " "${CLAUDE_PROJECT_DIR}/.claude/agent-team-sessions" 2>/dev/null | awk -v s="$sid" '$1 == s {print $2}')"
+    echo "$(date '+%F %T') block-dangerous BLOCK${ag:+ @$ag}: $1" >> "${CLAUDE_PROJECT_DIR}/.claude/ritual-log" 2>/dev/null || true
+  fi
   echo "BLOCKED by .claude/hooks/block-dangerous.sh: $1" >&2; exit 2
 }
 

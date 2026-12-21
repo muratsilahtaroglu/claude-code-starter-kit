@@ -2195,3 +2195,18 @@ def test_a_list_shaped_input_or_message_is_skipped_not_fatal(tmp_path):
             {"type": "tool_use", "name": "Bash", "input": ["git commit"]}]}}) + "\n")
     _tool(p, "Bash", command="git commit -am w")
     assert _check(p, "sid-lead") == "stale", "a malformed record must not end the scan (nobase)"
+
+
+def test_block_dangerous_tags_its_log_line_with_the_session_s_agent(tmp_path):
+    """Field: three anonymous 'recursive delete' BLOCK lines nobody could trace to a lane."""
+    p = _team_mem_project(tmp_path)
+    for sid, tag in (("sid-bob", "block-dangerous BLOCK @bob: recursive"),
+                     ("sid-unknown", "block-dangerous BLOCK: recursive"),
+                     ("", "block-dangerous BLOCK: recursive")):
+        rc, _ = run_hook("block-dangerous.sh", {"session_id": sid, "tool_name": "Bash",
+                                                "tool_input": {"command": "rm -rf /"}}, p)
+        assert rc == 2
+        assert (p / ".claude" / "ritual-log").read_text().splitlines()[-1].split(" ", 2)[2].startswith(tag), sid
+    rc, _ = run_hook("block-dangerous.sh", {"session_id": "sid-bob", "tool_name": "Bash",
+                                            "tool_input": {"command": "echo 'two\nlines' && ls"}}, p)
+    assert rc == 0                                   # a multi-line command still parses as the command
