@@ -17,9 +17,9 @@ ag = ""
 try:  # the @agent of this session, for the telemetry tag: an EXACT first-column match, never a substring
     import os
     sid = d.get("session_id")
-    if isinstance(sid, str) and sid and os.environ.get("CLAUDE_PROJECT_DIR"):
-        with open(os.path.join(os.environ["CLAUDE_PROJECT_DIR"], ".claude", "agent-team-sessions"),
-                  encoding="utf-8", errors="replace") as fh:
+    m = os.path.join(os.environ.get("CLAUDE_PROJECT_DIR") or "", ".claude", "agent-team-sessions")
+    if isinstance(sid, str) and sid and os.environ.get("CLAUDE_PROJECT_DIR") and os.path.isfile(m):
+        with open(m, encoding="utf-8", errors="replace") as fh:  # isfile: a FIFO here would hang every call
             for ln in fh:
                 f = ln.split()
                 if len(f) > 1 and f[0] == sid:
