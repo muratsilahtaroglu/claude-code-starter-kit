@@ -186,7 +186,7 @@ const TL = {
     observed: "What I saw on screen (required for FAILED / DOESN'T COUNT)", comment: "Comment (optional)", reason: "skip: one word",
     saved: "✓ saved", stale: "STALE — this test was re-run or its item re-delivered; do not run it as live",
     notProduced: "could not be produced in rehearsal — NOT an expected PASS", history: "history",
-    servedOther: "marked while the server ran", continues: "continues in the same context, after", sameApp: "A different commit, but the app paths are unchanged since this round was written", tests: "tests", errors: "Unreadable rounds", marked: "marked",
+    servedOther: "marked while the server ran", continues: "continues in the same context, after", sameApp: "A different commit, but the app paths are unchanged since this round was written", tests: "tests", errors: "Unreadable rounds", marked: "marked", showStale: "show stale rounds",
     st: { open: "open", done: "done", stale: "stale" } },
   tr: { tab: "Canlı turlar", open: "Açık", done: "Tamamlanan", none: "Henüz canlı tur yok — canlı adımlarınızı hazırlayan oturum /keel-live-round ile yazar.",
     search: "Madde kimliği, tur veya başlık ara…", back: "← tüm turlar", est: "dk", rerunOf: "tekrarı:", supersededBy: "tekrarı yapıldı:",
@@ -196,12 +196,12 @@ const TL = {
     observed: "Ekranda gördüğüm (KALDI / SAYILMAZ için zorunlu)", comment: "Yorum (isteğe bağlı)", reason: "atla: tek kelime neden",
     saved: "✓ kayıtlı", stale: "BAYAT — bu test yeniden koşuldu ya da maddesi yeniden teslim edildi; canlı diye koşmayın",
     notProduced: "provada üretilemedi — beklenen PASS değil", history: "geçmiş",
-    servedOther: "işaretlendiğinde sunucu", continues: "aynı bağlamda devam eder, şu testten sonra:", sameApp: "Farklı commit, ama bu tur yazıldığından beri uygulama yolları değişmedi", tests: "test", errors: "Okunamayan turlar", marked: "işaretli",
+    servedOther: "işaretlendiğinde sunucu", continues: "aynı bağlamda devam eder, şu testten sonra:", sameApp: "Farklı commit, ama bu tur yazıldığından beri uygulama yolları değişmedi", tests: "test", errors: "Okunamayan turlar", marked: "işaretli", showStale: "bayat turları göster",
     st: { open: "açık", done: "bitti", stale: "bayat" } },
 };
 const LL = () => TL[lang];
 let LV = null, boardErr = "";
-const lstate = { round: "", q: "", draft: {}, msg: {} };
+const lstate = { round: "", q: "", draft: {}, msg: {}, stale: false };
 let B = null, tab = "board";
 const state = { q: "", person: "", phase: "", origin: "", conf: "", closedDays: 14, scope: "" };
 const LIVE = ["assigned", "working", "blocked", "parked", "delivered", "verified"];
@@ -429,6 +429,10 @@ function openItem(id) {
 // ---------------------------------------------------------------- live rounds
 const VCH = { pass: "✅", fail: "❌", void: "⚪", skip: "⏭" };
 function lvRound(id) { return (LV.rounds || []).find(r => r.round.id === id); }
+// A round whose EVERY test was re-run elsewhere and never marked carries no result (state "stale"):
+// hidden from the lists unless asked for, and a child no longer points back at it. round.json stays
+// on disk and #<id> still opens it.
+function lvHidden(id) { const r = !lstate.stale && id && lvRound(id); return !!r && r.state === "stale"; }
 function live() {
   if (!LV) return `<div class="empty">…</div>`;
   if (LV.error) return `<div class="card">${esc(LV.error)}</div>`;
@@ -442,11 +446,13 @@ function live() {
     return `<div class="bar" style="margin-top:6px">${["pass", "fail", "void", "skip"].map(k => c[k] ? `<i style="width:${100 * c[k] / n}%;background:var(--s-${{ pass: "closed", fail: "blocked", void: "unknown", skip: "parked" }[k]})"></i>` : "").join("")}</div>
       <small class="muted">${m}/${n} ${esc(LL().marked)}</small>`; };
   const open = R.filter(r => r.state === "open" && hit(r));
-  const rest = R.filter(r => r.state !== "open" && hit(r));
-  return perr + `<div class="filters"><input data-lf="q" placeholder="${esc(LL().search)}" value="${esc(lstate.q)}" style="min-width:280px"></div>
+  const rest = R.filter(r => r.state !== "open" && !lvHidden(r.round.id) && hit(r));
+  const nStale = R.filter(r => r.state === "stale").length;
+  const toggle = nStale ? `<label class="muted" style="margin-left:12px"><input type="checkbox" data-lstale="1" ${lstate.stale ? "checked" : ""}> ${esc(LL().showStale)} (${nStale})</label>` : "";
+  return perr + `<div class="filters"><input data-lf="q" placeholder="${esc(LL().search)}" value="${esc(lstate.q)}" style="min-width:280px">${toggle}</div>
     <h2>${esc(LL().open)} (${open.length})</h2>
     ${open.map(r => `<div class="card lv-round" data-round="${esc(r.round.id)}"><b>${esc(r.round.id)}</b> · ${esc(r.round.title)}
-      <span class="muted"> · ~${r.round.est_minutes} ${esc(LL().est)} · ${r.round.tests.length} ${esc(LL().tests)}${r.round.parent ? ` · ${esc(LL().rerunOf)} ${esc(r.round.parent)}` : ""}</span>${prog(r)}</div>`).join("") || `<div class="muted">—</div>`}
+      <span class="muted"> · ~${r.round.est_minutes} ${esc(LL().est)} · ${r.round.tests.length} ${esc(LL().tests)}${r.round.parent && !lvHidden(r.round.parent) ? ` · ${esc(LL().rerunOf)} ${esc(r.round.parent)}` : ""}</span>${prog(r)}</div>`).join("") || `<div class="muted">—</div>`}
     <h2>${esc(LL().done)} (${rest.length})</h2>
     <div class="card"><table>${rest.map(r => `<tr class="lv-round" data-round="${esc(r.round.id)}"><td><b>${esc(r.round.id)}</b></td><td class="muted">${esc(r.round.date)}</td>
       <td>✅ ${r.counts.pass} ❌ ${r.counts.fail} ⚪ ${r.counts.void}${r.counts.skip ? " ⏭ " + r.counts.skip : ""}${r.counts.stale ? ` <span class="chip">${esc(LL().st.stale)} ${r.counts.stale}</span>` : ""}</td>
@@ -469,7 +475,7 @@ function roundView(r) {
     return `<label style="display:block;margin:3px 0"><input type="checkbox" data-pre="${i}" ${on ? "checked" : ""}> ${esc(p)}</label>`; }).join("");
   return `<div><span class="link" data-back="1">${esc(LL().back)}</span></div>
     <h2 style="margin-top:10px">${esc(R.id)} · ${esc(R.title)}</h2>
-    <div class="muted">${esc(R.date)} · ${esc(R.author)} · ${esc(LL().serving)} ${esc(R.serving_commit || "?")} · ~${R.est_minutes} ${esc(LL().est)}${R.parent ? ` · ${esc(LL().rerunOf)} <span class="link" data-round="${esc(R.parent)}">${esc(R.parent)}</span>` : ""}</div>
+    <div class="muted">${esc(R.date)} · ${esc(R.author)} · ${esc(LL().serving)} ${esc(R.serving_commit || "?")} · ~${R.est_minutes} ${esc(LL().est)}${R.parent && !lvHidden(R.parent) ? ` · ${esc(LL().rerunOf)} <span class="link" data-round="${esc(R.parent)}">${esc(R.parent)}</span>` : ""}</div>
     ${banner}${sup}
     <div class="card" style="margin:10px 0">${esc(R.what)}${pre ? `<h2 style="margin-top:10px">${esc(LL().pre)}</h2>${pre}` : ""}</div>
     ${R.tests.map(t => testCard(r, t)).join("")}`;
@@ -523,6 +529,7 @@ function bindLive(m) {
   m.querySelectorAll("[data-round]").forEach(el => el.onclick = e => { e.stopPropagation(); lstate.round = el.dataset.round; setHash(lstate.round); render(); window.scrollTo(0, 0); });
   m.querySelectorAll("[data-back]").forEach(el => el.onclick = () => { lstate.round = ""; setHash(""); render(); });
   m.querySelectorAll("[data-lf]").forEach(el => el.oninput = () => { lstate.q = el.value; renderKeepLive(); });
+  m.querySelectorAll("[data-lstale]").forEach(el => el.onchange = () => { lstate.stale = el.checked; render(); });
   m.querySelectorAll("[data-copy]").forEach(el => el.onclick = async () => {
     const txt = el.dataset.copy;   // the inner text only: no «», no frame characters, trimmed
     try { await navigator.clipboard.writeText(txt); }

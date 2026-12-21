@@ -91,7 +91,9 @@ be able to FAIL, a ✅ string never on the defect path, one writer per file — 
    refusal or a command that cannot run writes NOTHING), allocates `CT-MMDD-n` atomically, records
    the serving commit, and writes `reports/live/<date>_<id>/round.json` once. A round is frozen: a
    fix or a re-run is a NEW round with `parent` — the old round's unmarked tests turn STALE (greyed,
-   refused by the server).
+   refused by the server). A round left with NO result (every test stale, none marked) drops off the
+   page's lists and its child stops naming it; a "show stale rounds" box brings it back, `#<id>`
+   still opens it, and the file stays on disk.
 4. **Point, don't paste.** Tell the orchestrator (a worker) or the owner (the orchestrator) ONE line:
    the round id + the page link `http://127.0.0.1:<port>/#<id>` (`make board`, `make board
    PORT=N` when the default port is taken — the server prints a free one; the Live rounds tab
