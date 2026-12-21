@@ -7,8 +7,8 @@ Used by handover-reminder.sh (Stop), compact-gate.sh (PreCompact, manual) and pr
 log, 60-190 a day), the gate blocked sessions that had changed nothing, and workers were told to run
 rituals rules §10.42 forbids them.
 
-  baseline <dir> <sid> [transcript]          once per session id, never overwritten (a compact or
-                                             resume keeps the original start)
+  baseline <dir> <sid> [transcript]          once per session id; a compact or resume never
+                                             re-creates it (only a surface CHECKPOINT moves it)
   check <dir> <sid> <surface> [agent] [transcript]
                                              prints ONE word:
                                                quiet   no work by this session, or its surface changed
@@ -32,17 +32,25 @@ orchestrator's to write); `scratch/**` when the surface is HANDOVER; what the ho
 SURFACE updated = its CONTENT differs from the sha256 taken at baseline (HANDOVER.md and every
 `reports/team/*/board.md`): not "dirty", not "in a commit" — neither says whose change it was.
 A surface update is a CHECKPOINT: the check that sees it re-stamps the surface, the tree and HEAD and
-clears the recorded work, so work AFTER it nudges again until the next update.
+clears the recorded work, so work AFTER it nudges again until the next update (one update used to
+silence a days-long team session for good). After a checkpoint: with a transcript, ONLY the session's
+own record counts (the tree diff carries every other lane's writes in a shared worktree); without
+one, a path that left the status list was committed, not written; and a commit counts only for paths
+that were not already dirty AT the checkpoint — committing the handover just written is not new work.
+Checks are serialised per session with flock (the PreCompact hooks run in parallel).
 
 Paths are PROJECT-relative (a project in a repo subdirectory works). Store: `<git-dir>/keel/
 session-tree/` — never dirties the tree, one per worktree. nobase when: no baseline or an older-schema
 one · more than MAX_ENTRIES status entries (a huge untracked tree cost 1.1 s per turn).
 Known limits: a commit made through a script, `make` or a git alias is invisible to the call
 regex (Edit/Write paths and uncommitted writes are still seen); work done in the SAME turn after the
-surface update is folded into that checkpoint; `git -C $(…) commit` with an
+surface update is folded into that checkpoint; after a checkpoint, a file written by Bash (not
+Edit/Write) and left uncommitted is not seen, nor a path dirty at the checkpoint re-written by Bash
+and committed; `git -C $(…) commit` with an
 unquoted substitution and options longer than the 400-char window are missed; a transcript rewritten
 IN PLACE (same inode) resumes at the old offset — transcripts are append-only as observed; a `git commit` that failed still counts (annoying, never unsafe); sessions sharing ONE worktree see each
-other's uncommitted writes as work, and another session's HANDOVER edit as this one's update; a pull
+other's uncommitted writes as work until the first checkpoint (always, without a transcript), and
+another session's HANDOVER edit as this one's update; a pull
 that changes HANDOVER reads as an update. Stdlib only; any failure prints `nobase`, never a traceback.
 """
 import hashlib
@@ -343,6 +351,18 @@ def _save(p, rec):
     os.replace(tmp, p)
 
 
+def _committed(root, ck):
+    """Paths committed since the checkpoint that were not already dirty AT it: committing what was
+    written down before the checkpoint (the handover itself, the work it describes) is not new work."""
+    r = subprocess.run(["git", "-C", root, "-c", "core.quotepath=off", "diff", "--name-only", "-z",
+                        "--relative", ck.get("head", ""), "HEAD", "--"], capture_output=True,
+                       env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"), timeout=20)
+    if r.returncode or not ck.get("head"):
+        return {"<history>"}              # the checkpoint commit is gone (rebase, gc): conservative
+    names = {n.decode("utf-8", "surrogateescape") for n in r.stdout.split(b"\0") if n}
+    return names - set(ck.get("dirty", []))
+
+
 def _work(root, sid, transcript):
     """This session's work as project paths (+ "<history>" for a commit-like call), or None."""
     p = _path(root, sid)
@@ -356,16 +376,27 @@ def _work(root, sid, transcript):
         now = _entries(root)
     except _TooMany:
         return None
-    was = base.get("entries", {})
-    out = {k for k in set(now) | set(was) if now.get(k) != was.get(k)}
+    was, ck = base.get("entries", {}), base.get("ckpt")
     tr = transcript or base.get("transcript") or ""
     offsets = base.get("offsets")
+    own = bool(tr) and offsets is not None and _size(tr) is not None
+    if not ck:
+        out = {k for k in set(now) | set(was) if now.get(k) != was.get(k)}
+    elif own:
+        # After a checkpoint the session's OWN record decides: the tree diff also carries every
+        # other lane's writes in a shared worktree, and re-arming on those floods the nudge.
+        out = set()
+    else:
+        # No record: new or rewritten paths only — one that LEFT the status list was committed or
+        # reverted, not written (the approved handover commit right after the checkpoint).
+        out = {k for k in now if now[k] != was.get(k)}
+    head_moved = False
     if tr and offsets is not None:
         if tr != base.get("transcript"):
             offsets = {}                    # a different file for the same session: read it whole
         new, history, moved = set(), False, False
         if _size(tr) is None and _head(root) != base.get("head", ""):
-            out.add("<history>")          # the transcript never appeared (no persistence, remote)
+            head_moved = True             # the transcript never appeared (no persistence, remote)
         for f in _files(tr):
             size, ino = _size(f), _ino(f)
             off, was_ino = (offsets.get(f) or [0, ino])
@@ -385,10 +416,10 @@ def _work(root, sid, transcript):
             base["offsets"], base["transcript"] = offsets, tr
             _save(p, base)
     elif _head(root) != base.get("head", ""):
-        out.add("<history>")              # no transcript at all: any HEAD move is (maybe) work
+        head_moved = True                 # no transcript at all: any HEAD move is (maybe) work
     out |= set(base.get("paths", []))     # what earlier checks found is kept, whatever happens now
-    if base.get("history"):
-        out.add("<history>")
+    if base.get("history") or head_moved:
+        out |= _committed(root, ck) if ck else {"<history>"}
     return {k for k in out if not IGNORED.match(k)}
 
 
@@ -401,25 +432,51 @@ def _checkpoint(p, base, root, surface, sha):
         entries = _entries(root)
     except _TooMany:
         return
+    head = _head(root)
     base["surfaces"] = dict(base.get("surfaces", {}), **{surface: sha})
-    base.update(entries=entries, head=_head(root), paths=[], history=False)
+    base.update(entries=entries, head=head, paths=[], history=False,
+                ckpt={"head": head, "dirty": sorted(entries)})
     _save(p, base)
 
 
+def _lock(p):
+    """One check at a time per session: the PreCompact hooks run in PARALLEL, and a checkpoint
+    landing between another check's work scan and its surface read gave a false STALE-DISK (review
+    finding). POSIX only; elsewhere the window stays (rare, and only ever errs toward a nudge)."""
+    try:
+        import fcntl
+        fd = os.open(p + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+    except (ImportError, OSError):
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
 def check(root, sid, surface, agent="", transcript=""):
-    ch = _work(root, sid, transcript)
-    if ch is None:
-        return "nobase"
     p = _path(root, sid)
-    with open(p) as fh:                     # re-read AFTER _work: it advances the offsets on disk
-        base = json.load(fh)
-    sha = _sha(os.path.join(root, surface))
-    if sha != base.get("surfaces", {}).get(surface, "absent"):
-        _checkpoint(p, base, root, surface, sha)
-        return "quiet"
-    team = _team_names(root)
-    work = {k for k in ch if k != surface and not _not_mine(k, agent, surface, team)}
-    return "stale" if work else "quiet"
+    if not p or not os.path.exists(p):
+        return "nobase"
+    fd = _lock(p)
+    try:
+        ch = _work(root, sid, transcript)
+        if ch is None:
+            return "nobase"
+        with open(p) as fh:                 # re-read AFTER _work: it advances the offsets on disk
+            base = json.load(fh)
+        sha = _sha(os.path.join(root, surface))
+        if sha != base.get("surfaces", {}).get(surface, "absent"):
+            _checkpoint(p, base, root, surface, sha)
+            return "quiet"
+        team = _team_names(root)
+        work = {k for k in ch if k != surface and not _not_mine(k, agent, surface, team)}
+        return "stale" if work else "quiet"
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def main(argv):

@@ -22,6 +22,7 @@ occurrence — see CONTRIBUTING.md).
 
 import datetime
 import itertools
+import importlib.util
 import json
 import os
 import shutil
@@ -1574,13 +1575,69 @@ def test_work_after_a_handover_update_nudges_and_gates_again(tmp_path):
     assert _gate(p, "sid-lead")[0] == ALLOW
 
 
-def test_a_commit_after_a_handover_update_nudges_again(tmp_path):
+def test_a_bash_written_file_committed_after_a_handover_update_nudges_again(tmp_path):
     p = _tr_project(tmp_path)
     _start(p, "sid-lead")
     (p / "HANDOVER.md").write_text("# HANDOVER\n- (a) did work\n")
     assert "systemMessage" not in _stop(p, "sid-lead")
+    (p / "later.py").write_text("y = 1\n")                     # written by a script, not Edit
+    _commit(p, "later.py", msg="later")
     _tool(p, "Bash", command="git commit -qm later")
     assert "HANDOVER.md was not updated" in _stop(p, "sid-lead")
+
+
+def test_committing_the_handover_after_the_checkpoint_is_not_new_work(tmp_path):
+    """/keel-compact: refresh HANDOVER, end the turn for approval, commit next turn, then /compact."""
+    for with_transcript in (True, False):
+        (tmp_path / str(with_transcript)).mkdir()
+        p = (_tr_project if with_transcript else _session_project)(tmp_path / str(with_transcript))
+        _start(p, "sid-lead")
+        (p / "work.py").write_text("x = 1\n")
+        (p / "HANDOVER.md").write_text("# HANDOVER\n- (a) did work\n")
+        assert "systemMessage" not in _stop(p, "sid-lead")       # checkpoint
+        _commit(p, "HANDOVER.md", "work.py", msg="handover")
+        if with_transcript:
+            _tool(p, "Bash", command="git commit -qm handover")
+        assert "systemMessage" not in _stop(p, "sid-lead"), with_transcript
+        assert _gate(p, "sid-lead")[0] == ALLOW, with_transcript
+
+
+def test_after_a_checkpoint_another_lane_s_write_is_not_this_session_s_work(tmp_path):
+    """Shared worktree: the orchestrator must not be nudged by a worker's src write."""
+    p = _tr_project(tmp_path)
+    _start(p, "sid-lead")
+    (p / "HANDOVER.md").write_text("# HANDOVER\n- (a) did work\n")
+    assert "systemMessage" not in _stop(p, "sid-lead")
+    (p / "src_by_bob.py").write_text("b = 1\n")                 # another session's write
+    assert "systemMessage" not in _stop(p, "sid-lead")
+    _tool(p, "Edit", file_path=str(p / "mine.py"))              # this session's own write
+    assert "HANDOVER.md was not updated" in _stop(p, "sid-lead")
+
+
+def test_parallel_checks_are_serialised_so_a_checkpoint_never_reads_stale(tmp_path):
+    """The two PreCompact hooks run in parallel; a checkpoint between one check's work scan and its
+    surface read used to return stale on an updated HANDOVER (false STALE-DISK)."""
+    p = _session_project(tmp_path, old_dirt=0)
+    _start(p, "sid-lead")
+    (p / "w.py").write_text("x\n")
+    (p / "HANDOVER.md").write_text("# HANDOVER\n- (a) w\n")
+    spec = importlib.util.spec_from_file_location("st_lock", HOOKS / "session_tree.py")
+    st = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(st)
+    real, other = st._work, []
+
+    def interleaved(*a):
+        ch = real(*a)
+        b = subprocess.Popen(["python3", str(HOOKS / "session_tree.py"), "check", str(p), "sid-lead",
+                              "HANDOVER.md"], stdout=subprocess.PIPE, text=True)
+        time.sleep(0.5)
+        other.append((b, b.poll()))                               # still waiting on the lock
+        return ch
+    st._work = interleaved
+    assert st.check(str(p), "sid-lead", "HANDOVER.md") == "quiet"
+    b, early = other[0]
+    assert early is None
+    assert b.communicate(timeout=30)[0].strip() == "quiet"
 
 
 def test_a_worker_is_nudged_again_after_its_board_moved(tmp_path):

@@ -39,7 +39,7 @@ fi
 
 # What THIS session changed, against the baseline the SessionStart hook recorded (session_tree.py):
 # a team tree is never clean, so "tree dirty?" blocked sessions that had changed nothing. A surface
-# committed since the baseline counts as touched.
+# update is a checkpoint: work after it gates again, committing what it described does not.
 verdict="$(python3 "$(dirname "$0")/session_tree.py" check "$DIR" "$sid" "$surface" "$ag" "$tp" 2>/dev/null)"
 case "$verdict" in
   quiet) exit 0 ;;
