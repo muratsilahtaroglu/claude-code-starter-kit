@@ -429,7 +429,8 @@ function openItem(id) {
 // ---------------------------------------------------------------- live rounds
 const VCH = { pass: "✅", fail: "❌", void: "⚪", skip: "⏭" };
 function lvRound(id) { return (LV.rounds || []).find(r => r.round.id === id); }
-// A round whose EVERY test was re-run elsewhere and never marked carries no result (state "stale"):
+// A round with no result left — every test stale (re-run in a child round, or reported by the
+// freshness command) and none marked; state "stale":
 // hidden from the lists unless asked for, and a child no longer points back at it. round.json stays
 // on disk and #<id> still opens it.
 function lvHidden(id) { const r = !lstate.stale && id && lvRound(id); return !!r && r.state === "stale"; }
@@ -447,8 +448,9 @@ function live() {
       <small class="muted">${m}/${n} ${esc(LL().marked)}</small>`; };
   const open = R.filter(r => r.state === "open" && hit(r));
   const rest = R.filter(r => r.state !== "open" && !lvHidden(r.round.id) && hit(r));
-  const nStale = R.filter(r => r.state === "stale").length;
-  const toggle = nStale ? `<label class="muted" style="margin-left:12px"><input type="checkbox" data-lstale="1" ${lstate.stale ? "checked" : ""}> ${esc(LL().showStale)} (${nStale})</label>` : "";
+  // counted under the current search, so an id typed into the box says where its round went
+  const allStale = R.filter(r => r.state === "stale").length, nStale = R.filter(r => r.state === "stale" && hit(r)).length;
+  const toggle = allStale ? `<label class="muted" style="margin-left:12px"><input type="checkbox" data-lstale="1" ${lstate.stale ? "checked" : ""}> ${esc(LL().showStale)} (${nStale})</label>` : "";
   return perr + `<div class="filters"><input data-lf="q" placeholder="${esc(LL().search)}" value="${esc(lstate.q)}" style="min-width:280px">${toggle}</div>
     <h2>${esc(LL().open)} (${open.length})</h2>
     ${open.map(r => `<div class="card lv-round" data-round="${esc(r.round.id)}"><b>${esc(r.round.id)}</b> · ${esc(r.round.title)}
