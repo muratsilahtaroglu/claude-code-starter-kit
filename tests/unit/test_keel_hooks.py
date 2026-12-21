@@ -2200,7 +2200,10 @@ def test_a_list_shaped_input_or_message_is_skipped_not_fatal(tmp_path):
 def test_block_dangerous_tags_its_log_line_with_the_session_s_agent(tmp_path):
     """Field: three anonymous 'recursive delete' BLOCK lines nobody could trace to a lane."""
     p = _team_mem_project(tmp_path)
+    with open(p / ".claude" / "agent-team-sessions", "r+") as fh:   # a line merely CONTAINING a sid first
+        old = fh.read(); fh.seek(0); fh.write("xsid-bob other 2026-09-25\n" + old)
     for sid, tag in (("sid-bob", "block-dangerous BLOCK @bob: recursive"),
+                     ("\ud800", "block-dangerous BLOCK: recursive"),    # unencodable: still blocks
                      ("sid-unknown", "block-dangerous BLOCK: recursive"),
                      ("", "block-dangerous BLOCK: recursive")):
         rc, _ = run_hook("block-dangerous.sh", {"session_id": sid, "tool_name": "Bash",

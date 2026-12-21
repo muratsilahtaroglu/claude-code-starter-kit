@@ -13,7 +13,21 @@
 parsed="$(python3 -c 'import sys, json
 d = json.load(sys.stdin)
 t = d.get("tool_input", {})
-sid = str(d.get("session_id", "") or "").replace("\n", "")
+ag = ""
+try:  # the @agent of this session, for the telemetry tag: an EXACT first-column match, never a substring
+    import os
+    sid = d.get("session_id")
+    if isinstance(sid, str) and sid and os.environ.get("CLAUDE_PROJECT_DIR"):
+        with open(os.path.join(os.environ["CLAUDE_PROJECT_DIR"], ".claude", "agent-team-sessions"),
+                  encoding="utf-8", errors="replace") as fh:
+            for ln in fh:
+                f = ln.split()
+                if len(f) > 1 and f[0] == sid:
+                    ag = f[1]
+                    break
+except Exception:
+    ag = ""
+ag = ag.encode("ascii", "replace").decode()  # telemetry must never crash the parse (fail-open)
 c = t.get("command", "") or ""
 w = "0"
 import signal
@@ -30,13 +44,13 @@ except BaseException:
 finally:
     if armed:
         signal.alarm(0)
-print(w); print(sid); print(c)' "$(dirname "$0")" 2>/dev/null)" \
+print(w); print(ag); print(c)' "$(dirname "$0")" 2>/dev/null)" \
   || echo "block-dangerous.sh: could not parse hook input — allowing (check python3)" >&2
-# Line 1 = wait-loop flag, line 2 = session id (for the telemetry @agent tag), the rest = the command.
+# Line 1 = wait-loop flag, line 2 = the session's @agent (telemetry tag), the rest = the command.
 waitloop="${parsed%%$'\n'*}"
 rest="${parsed#*$'\n'}"
 [ "$rest" = "$parsed" ] && rest=""
-sid="${rest%%$'\n'*}"
+ag="${rest%%$'\n'*}"
 cmd="${rest#*$'\n'}"
 [ "$cmd" = "$rest" ] && cmd=""
 [ -z "$cmd" ] && exit 0
@@ -48,8 +62,6 @@ block() {
   # The BLOCK itself never depends on this — the guard is below, unconditional.
   # Tagged with the session's @agent (agent teams), so a BLOCK can be traced to the lane that tried it.
   if [ -n "${CLAUDE_PROJECT_DIR:-}" ]; then
-    ag=""
-    [ -n "$sid" ] && ag="$(grep -m1 -F "${sid} " "${CLAUDE_PROJECT_DIR}/.claude/agent-team-sessions" 2>/dev/null | awk -v s="$sid" '$1 == s {print $2}')"
     echo "$(date '+%F %T') block-dangerous BLOCK${ag:+ @$ag}: $1" >> "${CLAUDE_PROJECT_DIR}/.claude/ritual-log" 2>/dev/null || true
   fi
   echo "BLOCKED by .claude/hooks/block-dangerous.sh: $1" >&2; exit 2
