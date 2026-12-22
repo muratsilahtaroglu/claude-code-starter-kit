@@ -45,3 +45,14 @@ def test_the_adopt_command_brings_the_discipline_and_nothing_of_the_kit_itself(t
     assert got == set(files) - {"README.md", "LICENSE", "reports/2026-01-01-kit-history.md", "research/web/findings.md"}
     assert (project / "CLAUDE.md").read_text() == "mine\n"
     assert not list((project / ".git").iterdir()), "the kit's git history came along"
+
+
+def test_the_readme_leaves_the_same_paths_out_as_the_skill():
+    def excludes(text):
+        m = re.search(r"^rsync -av --ignore-existing (?:.*\\\n)*.*$", text, re.M)
+        return set(re.findall(r"--exclude='?([^'\s]+)", m.group(0))) if m else None
+
+    readme = excludes((KIT / "README.md").read_text(encoding="utf-8"))
+    if readme is None:
+        pytest.skip("this project has its own README")
+    assert readme == excludes(SKILL.read_text(encoding="utf-8")) != set()

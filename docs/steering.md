@@ -86,8 +86,8 @@ started in that repo. (Docs: "Project allow rules and workspace trust".)
 
 ## Language: machine surfaces vs human surfaces (rules §9.31)
 Split by READER, not by project. `HANDOVER.md` · `LESSONS.md` · agent-team worker boards are read by
-SESSIONS and `@`-imported every time → **always English**, on every project, because every line is a
-permanent always-on token cost. `TASKS.md` · `PLAN.md` · `reports/team/*` · `docs/` are read by
+SESSIONS and `@`-imported every time → **English by default**, because every line is a permanent
+always-on token cost (a project may pick another language in an ADR). `TASKS.md` · `PLAN.md` · `reports/team/*` · `docs/` are read by
 PEOPLE (the owner reviews and answers there) → the **project language**. Two carve-outs: the user's
 verbatim wording may stay quoted in their language inside an EN line, and anything needing an owner
 decision is raised in CHAT in the project language even though the file line is EN. Adopting this
@@ -254,8 +254,8 @@ Roles from then on:
   permanent artifacts that Review evidence, LESSONS, ADRs, and path-scoped rules cite — an ad-hoc
   move dangles those references, and the trail costs zero always-on tokens (never `@`-imported);
   findability is the index's job. The one sanctioned move is the `/keel-distill` sweep: a `closed`
-  task's files `git mv` into the author's `done/` subfolder with every citation rewritten in the
-  same pass, so the flat folder stays a readable picture of LIVE work (a months-long author folder
+  task's files `git mv` into the author's `done/` subfolder and its index line follows; older
+  citations stay as written (a cited report resolves at its old path or in `done/`), so the flat folder stays a readable picture of LIVE work (a months-long author folder
   otherwise buries its open items under dozens of finished ones — field complaint, 2026-08-19).
   Adopting mid-project: leave existing flat files exactly where they are, back-fill
   their index lines, and let NEW reports be born into author folders.

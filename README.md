@@ -289,13 +289,17 @@ The kit is *overlaid, never dumped on top*: **non-destructive is the hard rule**
 # clone the kit somewhere ELSE — never touch your project's .git
 git clone https://github.com/muratsilahtaroglu/claude-code-starter-kit.git /tmp/keel
 # add ONLY the files you don't already have (existing files are kept, never overwritten):
-rsync -av --ignore-existing /tmp/keel/ /path/to/your-project/ --exclude '.git'
+# (the excludes are the kit's own readme, license, reports and research notes)
+rsync -av --ignore-existing /tmp/keel/ /path/to/your-project/ --exclude=/.git --exclude=/README.md \
+  --exclude=/LICENSE --exclude='/reports/2*.md' --exclude='/research/*/findings.md'
 ```
 Windows has no `rsync` (not even in Git Bash) — run the built-in `robocopy` from **cmd/PowerShell**
 instead, cloning to a Windows path first (in Git Bash `/tmp` is NOT `C:\tmp`; `/XC /XN /XO` skip
 everything already in the target, like `--ignore-existing`):
 ```bat
 git clone https://github.com/muratsilahtaroglu/claude-code-starter-kit.git C:\tmp\keel
+del C:\tmp\keel\README.md, C:\tmp\keel\LICENSE, C:\tmp\keel\reports\2*.md
+del C:\tmp\keel\research\articles\findings.md, C:\tmp\keel\research\github\findings.md, C:\tmp\keel\research\web\findings.md
 robocopy C:\tmp\keel C:\path\to\your-project /E /XC /XN /XO /XD .git
 ```
 Then, in Claude Code, run **`/keel-adopt`** (or: *"Adopt Keel into THIS project — don't overwrite my files, add
