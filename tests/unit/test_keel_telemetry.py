@@ -247,3 +247,66 @@ def test_report_lists_the_agents_writing_to_the_log(tmp_path):
     out = _render(tmp_path, ALL_KINDS.replace("10:01:00 skill", "10:01:00 @frontend skill")
                                      .replace("10:04:00 compact", "10:04:00 @orchestrator compact"))
     assert "@frontend" in out and "@orchestrator" in out
+
+
+# --------------------------------------------------------------------------
+# The trim never loses a line, however many windows start together
+# --------------------------------------------------------------------------
+
+def _start_together(project, n, extra=()):
+    """n session starts at once, next to the shell snippets in `extra`."""
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(project))
+    payload = json.dumps({"hook_event_name": "SessionStart", "source": "startup", "session_id": SID})
+    procs = [subprocess.Popen(["bash", str(HOOKS / "ritual-log.sh")], stdin=subprocess.PIPE, text=True, env=env)
+             for _ in range(n)]
+    others = [subprocess.Popen(["bash", "-c", x], stdin=subprocess.DEVNULL, env=env) for x in extra]
+    for p in procs:
+        p.stdin.write(payload)
+        p.stdin.close()
+    procs += others
+    assert [p.wait(timeout=60) for p in procs] == [0] * len(procs)
+
+
+def _old(n):
+    return "".join(f"2026-12-01 00:00:00 old {i}\n" for i in range(n))
+
+
+def _leftovers(project):
+    return [p.name for p in (project / ".claude").iterdir() if ".tmp" in p.name]
+
+
+def test_parallel_session_starts_keep_the_log(project):
+    # a team's windows open in the same second; the shared temp name emptied the log in 4 rounds of 10
+    log = project / ".claude" / "ritual-log"
+    for _ in range(15):
+        log.write_text(_old(900))
+        _start_together(project, 4)
+        lines = log_lines(project)
+        assert lines[:900] == _old(900).splitlines()
+        assert sum("session-start startup" in x for x in lines) == 4
+
+
+def test_a_trim_carries_over_what_other_hooks_append_meanwhile(project):
+    log = project / ".claude" / "ritual-log"
+    writer = 'for i in $(seq 100); do echo "w%d $i" >> "$CLAUDE_PROJECT_DIR/.claude/ritual-log"; done'
+    for _ in range(5):
+        log.write_text(_old(3000))
+        _start_together(project, 4, [writer % k for k in range(4)])
+        lines = log_lines(project)
+        for k in range(4):
+            assert [x for x in lines if x.startswith(f"w{k} ")] == [f"w{k} {i}" for i in range(1, 101)]
+        assert sum("session-start startup" in x for x in lines) == 4
+        assert "2026-12-01 00:00:00 old 2999" in lines
+        assert len(lines) <= 1404, "nobody trimmed"
+        assert not _leftovers(project)
+
+
+@pytest.mark.parametrize("size,left", [(1200, 1200), (1201, 1000), (5000, 1000)])
+def test_the_trim_keeps_the_last_thousand_lines(project, size, left):
+    log = project / ".claude" / "ritual-log"
+    log.write_text(_old(size))
+    log.chmod(0o640)
+    _start_together(project, 1)
+    lines = log_lines(project)
+    assert lines[:-1] == _old(size).splitlines()[-left:]
+    assert log.stat().st_mode & 0o777 == 0o640 and not _leftovers(project)

@@ -3,8 +3,8 @@
 # (git-ignored, machine-local): skills invoked via the Skill tool, compact boundaries (manual/auto),
 # session starts. Answers "which skills/hooks ran, how often, in which compact interval" — grep the
 # file; compact/session lines are the interval boundaries. The blocking hooks (block-dangerous,
-# compact-gate) also append their BLOCK events here. Self-trims to the last 1000 lines once per
-# session. Always exits 0 — telemetry must never break work (every write is best-effort).
+# compact-gate) also append their BLOCK events here. Past 1200 lines a
+# session start trims it to the last 1000. Always exits 0 — telemetry must never break work (every write is best-effort).
 # One script, five registrations: PreToolUse(matcher Skill) + UserPromptSubmit +
 # UserPromptExpansion + PreCompact + SessionStart.
 #
@@ -19,6 +19,11 @@
 #     Without it an agent team's sessions all write to one log with no attribution: "which agent
 #     compacted?" and "whose skill call was that?" become unanswerable exactly when a team makes
 #     them matter. Absent map or unadopted session -> no tag, never a failure.
+#  3. A trim never loses a line. A team's windows start in the same second and every other hook appends
+#     without a lock. The first version (`tail > LOG.tmp && mv`) shared one temp name: a second start
+#     truncated it while the first moved it, and the whole log was gone (2026-12-22: 24 of 60 rounds with
+#     4 parallel starts). Now one start trims, the others skip, and lines that land in the old file
+#     meanwhile are carried over.
 set -u
 DIR="${CLAUDE_PROJECT_DIR:-}"
 [ -n "$DIR" ] || exit 0
@@ -34,6 +39,41 @@ agent_tag() { # -> "@name " when this session adopted an agent identity, else ""
   return 0
 }
 get() { printf '%s' "$payload" | python3 -c "import sys,json;d=json.load(sys.stdin);print($1)" 2>/dev/null || true; }
+
+trim() { # -> the last 1000 lines, atomically; see contract 3
+  python3 - "$LOG" 2>/dev/null <<'PY' || true
+import os, shutil, sys, time
+
+log = os.path.realpath(sys.argv[1])
+lock = open(log + ".lock", "a")
+try:
+    import fcntl
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except ImportError:
+    pass                                        # no flock on this platform: the temp name is still our own
+except OSError:
+    sys.exit(0)                                 # another start is trimming
+old = open(log, "rb")
+lines = old.read().split(b"\n")
+if len(lines) <= 1201:
+    sys.exit(0)                                 # it already did
+tmp = "%s.tmp.%d" % (log, os.getpid())
+try:
+    with open(tmp, "wb") as f:
+        f.write(b"\n".join(lines[-1001:]))      # the last piece is what follows the final newline
+    shutil.copymode(log, tmp)
+    os.replace(tmp, log)
+finally:
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+for _ in range(5):                              # a hook that opened the old file just before the swap
+    time.sleep(0.02)
+    late = old.read()
+    if late:
+        with open(log, "ab") as f:
+            f.write(late)
+PY
+}
 
 ev="$(get "d.get('hook_event_name','')")"
 case "$ev" in
@@ -55,8 +95,7 @@ case "$ev" in
                 esac ;;
   PreCompact)   line="compact $(get "d.get('trigger','?')")" ;;
   SessionStart) line="session-start $(get "d.get('source','?')")"
-                # trim once per session — keep the last 1000 lines
-                if [ -f "$LOG" ]; then tail -n 1000 "$LOG" > "$LOG.tmp" 2>/dev/null && mv "$LOG.tmp" "$LOG" 2>/dev/null; fi ;;
+                if [ -f "$LOG" ] && [ "$(wc -l < "$LOG" 2>/dev/null || echo 0)" -gt 1200 ]; then trim; fi ;;
   *)            line="event ${ev:-unknown}" ;;
 esac
 
