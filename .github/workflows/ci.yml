@@ -75,7 +75,7 @@ jobs:
             echo "No kit tests in this project — skipping (pruned at bootstrap?)."
             exit 0
           fi
-          pip install --require-hashes -r requirements/dev.lock
+          if [ -f requirements/dev.lock ]; then pip install --require-hashes -r requirements/dev.lock; fi
           if [ -f requirements/tools.lock ]; then pip install --require-hashes -r requirements/tools.lock; fi
           if ! python -c "import pytest, xdist" 2>/dev/null; then
             echo "requirements/dev.lock has no pytest / pytest-xdist: pin both in dev.txt and refresh the lock."

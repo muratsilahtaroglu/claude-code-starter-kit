@@ -203,7 +203,7 @@ def report(root):
         for p, citers in ghosts.items():
             print("    %s   ← cited by %s" % (p, ", ".join(sorted(set(citers))[:3])))
         print("    Fix: commit the artefact, or remove the citation. Deliberately-absent paths go "
-              "in %s with a reason." % ALLOW)
+              "in %s with a reason (on a multi-user project the owner adds them)." % ALLOW)
     if unresolved:
         print("[citation-gate] %d cited path(s) found NOWHERE (not on disk, not in HEAD, not "
               "ignored) — counted, not assumed harmless: %s" % (len(unresolved), ", ".join(unresolved[:8])))

@@ -1,6 +1,6 @@
 ---
 name: keel-handover
-description: Add this session's block to HANDOVER.md before ending or compacting — done / tried-failed / latest / next. Rotates via /keel-distill when the 3-block cap is hit.
+description: Add this session's block to HANDOVER.md before ending or compacting — done / tried-failed / latest / next. Rotates via /keel-distill when its cap is hit.
 ---
 
 # /keel-handover — write the session block

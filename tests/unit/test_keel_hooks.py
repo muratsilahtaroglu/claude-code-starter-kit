@@ -659,6 +659,12 @@ OWNER_EDIT_CASES = [
     (ALLOW, ".claude/snapshots/x.md"),
     (ALLOW, ".claude/worktrees/t7/src/app.py"),
     (ALLOW, ".claude/plans/p.md"),
+    (ALLOW, ".claude/ritual-log"),
+    (ALLOW, ".claude/lessons-backlog"),
+    (ALLOW, ".claude/tasks-backlog"),
+    (ALLOW, ".claude/.citation-gate-last"),
+    (ALLOW, ".claude/agent-memory/verifier/MEMORY.md"),
+    (ALLOW, ".claude/agent-memory-local/verifier/MEMORY.md"),
     (BLOCK, "./rules.md"),               # AUDIT-2026-08-18: syntactic wall, no normalisation
     (BLOCK, "docs/../rules.md"),         # AUDIT-2026-08-18
     (BLOCK, "./docs/adr/0001-x.md"),     # AUDIT-2026-08-18
@@ -690,6 +696,15 @@ def test_owner_guard_governance_absolute_paths(path, armed_repo):
     """Claude Code passes ABSOLUTE file_paths — the wall must hold on those too."""
     rc, _ = run_hook("owner-guard.sh", edit_call(str(armed_repo / path)), armed_repo)
     assert rc == BLOCK
+
+
+def test_owner_guard_sees_a_notebook_and_logs_the_block(armed_repo):
+    """NotebookEdit names its target `notebook_path`; the wall read only `file_path`."""
+    nb = {"tool_name": "NotebookEdit", "tool_input": {"notebook_path": ".claude/hooks/x.ipynb"}}
+    assert run_hook("owner-guard.sh", nb, armed_repo)[0] == BLOCK
+    assert "owner-guard BLOCK: .claude/hooks/x.ipynb" in (armed_repo / ".claude" / "ritual-log").read_text()
+    nb["tool_input"]["notebook_path"] = "src/x.ipynb"
+    assert run_hook("owner-guard.sh", nb, armed_repo)[0] == ALLOW
 
 
 def test_owner_guard_allows_the_owner(armed_repo):
@@ -1993,6 +2008,93 @@ def test_a_local_handover_without_a_baseline_is_judged_by_its_age(tmp_path):
     assert _gate(p, "sid-nobase")[0] == BLOCK and "HANDOVER.local.md" in _stop(p, "sid-nobase")
     run_hook("pre-compact-snapshot.sh", _payload(p, trigger="auto", session_id="sid-nobase"), p)
     assert len(_stale_lines(p)) == 1
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+@pytest.mark.parametrize("minutes,verdict", [(20, ALLOW), (40, BLOCK)])
+def test_an_unbaselined_local_handover_passes_for_30_minutes_ignored_or_not(tmp_path, ignored, minutes, verdict):
+    """Not ignored = untracked for ever, which the old test read as "just modified": a week-old file passed."""
+    p = _session_project(tmp_path)
+    if ignored:
+        (p / ".git" / "info" / "exclude").write_text("HANDOVER.local.md\n")
+    real = p / ".git" / "real.md"                                # reached through a link: the target's age counts
+    real.write_text(LOCAL_BLOCK % "x")
+    os.symlink(str(real), str(p / "HANDOVER.local.md"))
+    t = time.time() - minutes * 60
+    os.utime(str(real), (t, t))
+    assert _gate(p, "sid-nobase")[0] == verdict
+    assert ("systemMessage" in _stop(p, "sid-nobase")) == (verdict == BLOCK)
+    run_hook("pre-compact-snapshot.sh", _payload(p, trigger="auto", session_id="sid-nobase"), p)
+    assert len(_stale_lines(p)) == (verdict == BLOCK)
+
+
+def test_the_gate_works_where_only_the_local_handover_exists(tmp_path):
+    p = _session_project(tmp_path)
+    (p / "HANDOVER.local.md").write_text(LOCAL_BLOCK % "old")
+    (p / "HANDOVER.md").unlink()
+    _start(p, "sid-lead")
+    (p / "work.py").write_text("x = 1\n")
+    assert _gate(p, "sid-lead")[0] == BLOCK
+
+
+def test_a_baseline_from_before_the_local_handover_gives_no_free_pass(tmp_path):
+    p = _session_project(tmp_path)
+    f = p / "HANDOVER.local.md"
+    f.write_text(LOCAL_BLOCK % "a week old")
+    old = time.time() - 7 * 86400
+    os.utime(str(f), (old, old))
+    _start(p, "sid-lead")
+    store = next((p / ".git" / "keel" / "session-tree").glob("*.json"))
+    rec = json.loads(store.read_text())
+    del rec["surfaces"]["HANDOVER.local.md"]                      # as an older kit wrote it
+    store.write_text(json.dumps(rec))
+    (p / "work.py").write_text("x = 1\n")
+    assert _gate(p, "sid-lead")[0] == BLOCK
+    f.write_text(LOCAL_BLOCK % "did work")
+    assert _gate(p, "sid-lead")[0] == ALLOW
+
+
+def test_scratch_and_filed_records_are_not_work_for_a_local_handover_either(tmp_path):
+    p = _tr_project(tmp_path)
+    f = p / "HANDOVER.local.md"
+    f.write_text(LOCAL_BLOCK % "old")
+    _start(p, "sid-lead")
+    (p / "scratch").mkdir()
+    (p / "scratch" / "probe.py").write_text("x\n")
+    assert _gate(p, "sid-lead")[0] == ALLOW
+    f.write_text(LOCAL_BLOCK % "did work")
+    assert _gate(p, "sid-lead")[0] == ALLOW                       # checkpoint
+    _tool(p, "Edit", file_path=str(p / "TASKS.md"))
+    assert _gate(p, "sid-lead")[0] == ALLOW
+    _tool(p, "Edit", file_path=str(p / "app.py"))
+    assert _gate(p, "sid-lead")[0] == BLOCK
+
+
+def test_the_session_start_checks_look_at_the_local_handover(tmp_path):
+    p = _session_project(tmp_path)
+    f = p / "HANDOVER.local.md"
+    head = "".join("### 2026-12-%02d 10:00 — x\n" % d for d in range(1, 6))
+    f.write_text("# local\n" + head + "- x\n" * 200 + "- " + "n" * 40000 + "\n")
+    t = time.time() - 3600
+    os.utime(str(f), (t, t))
+    for i in range(12):
+        (p / "tracked.py").write_text("a = %d\n" % (i + 10))
+        _commit(p, "tracked.py", msg="c%d" % i)
+    start = lambda sid: run_hook("session-start-reground.sh", _payload(p, source="startup", session_id=sid), p)[1]
+    out = start("sid-lead")
+    assert "HANDOVER.local.md is 207 lines" in out                # line cap
+    assert "HANDOVER.local.md is 3" in out and "KB (cap 24 KB" in out
+    assert "HANDOVER.local.md has 5 session blocks" in out and "docs/handover-archive.local.md" in out
+    assert "HANDOVER.local.md last changed 13 commits ago" in out
+    assert "HANDOVER.local.md is NOT git-ignored" in out
+    assert "always-loaded memory totals" not in out
+    assert "READ its top block now" in out
+    (p / ".git" / "info" / "exclude").write_text("HANDOVER.local.md\n")
+    later = time.time() + 5
+    os.utime(str(f), (later, later))
+    assert "last changed" not in start("sid-lead")
+    out = start("sid-bob")                                        # a worker never writes a handover (§10.42)
+    assert "NOT git-ignored" not in out and "write session blocks there" not in out
 
 
 def test_a_local_handover_does_not_change_a_worker_s_surface(tmp_path):

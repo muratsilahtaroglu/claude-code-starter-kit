@@ -41,7 +41,15 @@ esac
 hand="HANDOVER.md"
 if [ -f "$DIR/HANDOVER.local.md" ]; then
   hand="HANDOVER.local.md"
-  echo "[keel] This repo's session record is HANDOVER.local.md (git-ignored, NOT auto-loaded) — READ its top block now; write session blocks there, never in HANDOVER.md."
+  git -C "$DIR" check-ignore -q HANDOVER.local.md 2>/dev/null   # 1 = not ignored · 128 = not a repo
+  [ $? -eq 1 ] && echo "[keel] HANDOVER.local.md is NOT git-ignored here: add it to .gitignore, or a commit may publish it."
+  hand_ag=""
+  [ -n "$bl_sid" ] && [ -f "$DIR/.claude/agent-team-sessions" ] \
+    && hand_ag="$(grep -m1 "^${bl_sid} " "$DIR/.claude/agent-team-sessions" 2>/dev/null | awk '{print $2}')"
+  # A worker writes its own board, never the handover (rules §10.42).
+  if [ -z "$hand_ag" ] || ! grep -q '^Role: worker' "$DIR/.claude/agents/team-${hand_ag}.md" 2>/dev/null; then
+    echo "[keel] This repo's session record is HANDOVER.local.md (NOT auto-loaded) — READ its top block now; write session blocks there, never in HANDOVER.md."
+  fi
 fi
 
 # Cap checks (rules.md §9.33): warn when a memory file needs /keel-distill. The numbers below are the
@@ -111,6 +119,8 @@ warn_kb() { # $1=file $2=max_kb
 }
 warn_kb "HANDOVER.md" "$kb_H"; warn_kb "LESSONS.md" "$kb_L"; warn_kb "TASKS.md" "$kb_T"
 warn_kb "rules.md" "$kb_R"; warn_kb "CLAUDE.md" "$kb_C"
+# The local record has the same cap, but it is read on demand: not part of the always-loaded total.
+if [ "$hand" != "HANDOVER.md" ]; then keep_b=$total_b; warn_kb "$hand" "$kb_H"; total_b=$keep_b; fi
 # rules-team.md (§10.40-42 in full) is always-loaded only where CLAUDE.md imports it: a solo project
 # does not pay for the team rules. Imported -> counted in the total like the rest.
 team_import=0
@@ -151,7 +161,7 @@ EOF
   fi
   if [ -n "$sd" ]; then
     sd_s=$(date -d "$sd" +%s 2>/dev/null || echo "")
-    h_s=$(stat -c %Y "$DIR/$sd_surface" 2>/dev/null || echo 0)
+    h_s=$(stat -Lc %Y "$DIR/$sd_surface" 2>/dev/null || echo 0)
     if [ -z "$sd_s" ]; then
       echo "[keel] STALE-DISK marker at ${sd} could not be timed here (GNU date needed) — check ${sd_surface} by hand."
     elif [ "$sd_s" -gt "${h_s:-0}" ]; then
@@ -319,7 +329,7 @@ if git -C "$DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     if [ "$hand" = "HANDOVER.md" ]; then
       behind=$(git -C "$DIR" rev-list --count "${last}..HEAD" 2>/dev/null || true)
     else   # ignored by git: count the commits made since it was last written
-      hm=$(stat -c %Y "$DIR/$hand" 2>/dev/null || stat -f %m "$DIR/$hand" 2>/dev/null || echo "")
+      hm=$(stat -Lc %Y "$DIR/$hand" 2>/dev/null || stat -L -f %m "$DIR/$hand" 2>/dev/null || echo "")
       behind=$([ -n "$hm" ] && git -C "$DIR" rev-list --count --since="@$hm" HEAD 2>/dev/null || echo 0)
     fi
     behind=${behind:-0}

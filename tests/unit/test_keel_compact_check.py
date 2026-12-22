@@ -98,9 +98,16 @@ def test_a_local_handover_is_the_record_where_it_exists(project):
     os.utime(f, (old, old))
     rc, out = run_local(project)
     assert rc == 1 and "not written in the last 30 min" in out
-    f.write_text("# local\n\n### %s 10:00 — ok\n%s" % (TODAY, "- x\n" * 200))
+    for body in ("- x\n" * 200, "- " + "n" * 30000 + "\n"):       # over in lines · over in KB
+        f.write_text("# local\n\n### %s 10:00 — ok\n%s" % (TODAY, body))
+        rc, out = run_local(project)
+        assert rc == 1 and "RED  record size" in out
+    f.write_text("# local\n\n### %s 10:00 — ok\n" % TODAY)
+    os.utime(project / "HANDOVER.md", (old, old))
+    stamp = (datetime.datetime.now() - datetime.timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
+    (project / ".claude" / "ritual-log").write_text(stamp + " compact auto STALE-DISK: tree dirty\n")
     rc, out = run_local(project)
-    assert rc == 1 and "RED  record size" in out
+    assert rc == 0 and "settled (HANDOVER.local.md newer" in out, out
 
 
 def test_now_limit_is_per_lane_on_a_team_board(project):

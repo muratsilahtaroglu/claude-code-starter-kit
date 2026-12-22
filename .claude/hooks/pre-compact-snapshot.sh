@@ -51,10 +51,12 @@ if git -C "$DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   case "$(python3 "$(dirname "$0")/session_tree.py" check "$DIR" "$sid" "$surface" "$ag" "$tp" 2>/dev/null)" in
     stale) stale=1 ;;
     quiet) ;;
-    *) [ -n "$(git -C "$DIR" status --porcelain 2>/dev/null)" ] \
-         && [ -z "$(git -C "$DIR" status --porcelain -- "$surface" 2>/dev/null)" ] \
-         && ! { [ "$surface" = "HANDOVER.local.md" ] && [ -n "$(find "$DIR/$surface" -mmin -30 2>/dev/null)" ]; } \
-         && stale=1 ;;   # git cannot see an ignored surface: its mtime decides
+    *) if [ "$surface" = "HANDOVER.local.md" ]; then   # ignored by git: only its age says anything
+         fresh="$(find -L "$DIR/$surface" -mmin -30 2>/dev/null)"
+       else
+         fresh="$(git -C "$DIR" status --porcelain -- "$surface" 2>/dev/null)"
+       fi
+       [ -n "$(git -C "$DIR" status --porcelain 2>/dev/null)" ] && [ -z "$fresh" ] && stale=1 ;;
   esac
   if [ "$stale" -eq 1 ]; then
     # DURABLE marker first: the systemMessage below dies with the context it warns, so an AUTO

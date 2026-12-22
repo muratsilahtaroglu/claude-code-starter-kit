@@ -44,7 +44,7 @@ never discards — it is what stops the next session re-walking a dead end.
 - Written **before** every compact/session end (`/keel-handover`; `/keel-compact` bundles it).
 - **English**, unless a project ADR picks another language (rules §9.31) — machine-read, always imported, so EN is the cheaper
   token per always-on line. Quoted owner wording may stay in its own language.
-- Cap: 3 blocks / see `.claude/keel-caps`. On overflow `/keel-distill` moves the oldest block's
+- Cap: see `.claude/keel-caps`. On overflow `/keel-distill` moves the oldest block's
   critical facts into `LESSONS.md` and the raw block **verbatim** into `docs/handover-archive.md`.
   The archive is never imported — grep it on demand.
 - Strip session narration as you write: "pushed N commits", sha ranges, "ran /keel-distill", "user

@@ -163,18 +163,31 @@ def store_dir(root):
 
 _SALTS = {}
 SALT_GRACE_S = 5  # a short salt younger than this may still be being written by a concurrent run
+SALT_LOCK_S = 5
 _EPHEMERAL = os.urandom(32)  # stand-in when no salt is usable: consistent within ONE process only
 
 
 def _salt_lock(p):
-    """An exclusive lock beside the salt (released by closing the fd), or None where there is no fcntl."""
+    """An exclusive lock beside the salt (released by closing the fd). None = go on without it: no fcntl,
+    a filesystem that cannot lock, or a holder that did not let go within SALT_LOCK_S."""
     try:
         import fcntl
-    except ImportError:
+        fd = os.open(p + ".lock", os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except (ImportError, OSError):
         return None
-    fd = os.open(p + ".lock", os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    fcntl.flock(fd, fcntl.LOCK_EX)
-    return fd
+    end = time.time() + SALT_LOCK_S
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if time.time() < end:
+                time.sleep(0.02)
+                continue
+        except OSError:
+            pass
+        os.close(fd)
+        return None
 
 
 def _salt(root):
@@ -184,8 +197,8 @@ def _salt(root):
     rename (a single racer wins) so the next creator is again the only one. When no salt is
     usable, a per-process key: run-internal comparisons hold, nothing matches across runs → RUN.
     The check and the rename happen under one lock: without it a racer whose check was already done
-    moved the FRESH salt aside (seen once in ~25 loaded runs, 2026-12-22). Without fcntl (Windows)
-    that window stays — the cost is one spurious RUN, never a false REUSE (tokens under different
+    moved the FRESH salt aside (seen once in ~25 loaded runs, 2026-12-22). Without the lock (Windows,
+    a filesystem that cannot lock) that window stays — the cost is one spurious RUN, never a false REUSE (tokens under different
     keys never match)."""
     d = os.path.dirname(store_dir(root))
     p = os.path.join(d, "secret-salt")

@@ -323,7 +323,7 @@ Roles from then on:
   table, fork/clone + `git config` steps, secret handoff via a safe channel, ritual etiquette). The
   kit deliberately ships NO team.md template — it is project content, and `/keel-update` must never
   overwrite it.
-- **Scaling beyond a few developers:** the 3-block HANDOVER cap churns when ≥~4 people write
+- **Scaling beyond a few developers:** the HANDOVER block cap churns when ≥~4 people write
   concurrently — then apply the per-area valve per USER: `handovers/HANDOVER-<user>.md` (same block
   format + cap), root `HANDOVER.md` becomes the program index linking them (one "latest" per person,
   no duplicated truth). Do NOT split LESSONS per user: lessons are PROJECT knowledge — one person's

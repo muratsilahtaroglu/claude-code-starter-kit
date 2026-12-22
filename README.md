@@ -112,7 +112,7 @@ The context window is volatile RAM; the repo is durable disk. Every phase writes
 
 | File | What | Anti-bloat rule |
 |---|---|---|
-| `HANDOVER.md` | last **3 session blocks** (done · tried-failed · latest · next) | on overflow `/keel-distill` rotates the oldest block |
+| `HANDOVER.md` | last **session blocks** (done · tried-failed · latest · next) | on overflow `/keel-distill` rotates the oldest block |
 | `LESSONS.md` | critical knowledge written **the moment it appears** (rules, must-run tests, gotchas, failures) — with your approval | cap in `.claude/keel-caps`; `/keel-distill` works BOTH exits: still true → promoted into rules/skill/ADR/docs, proven wrong → retired to `docs/lessons-retired.md` with one corrective line left behind |
 | `TASKS.md` | cross-session task board (`Now` (max 3–5) · `Next` · `Discovered`), each item with a verifiable `done-when:` | ~100-line cap; **delete on done** — git is the archive |
 | `docs/handover-archive.md` | raw rotated blocks, verbatim | never `@`-imported → zero context cost, grep on demand |

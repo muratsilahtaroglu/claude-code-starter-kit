@@ -16,6 +16,8 @@ Propose the full plan, get user approval, then apply. Never lossy-delete.
 
 **`HANDOVER.local.md` at the root?** Then it is this repo's session record: rotate ITS blocks, to
 `docs/handover-archive.local.md`, and leave `HANDOVER.md` alone (a shipped template — docs/memory-files.md).
+If `LESSONS.md` is a shipped template too, the `[fail]` lines and facts below stay in the local file, in a
+`## Lessons` list: a line added to `LESSONS.md` there would go out to every clone.
 
 ## 1. Rotate HANDOVER blocks (oldest first, until ≤2 blocks AND under the line cap AND the KB cap)
 For each block being rotated, triage by criticality — **content-aware, not age-blind**:

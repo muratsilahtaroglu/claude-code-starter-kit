@@ -9,9 +9,9 @@ set -u
 DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 payload="$(cat 2>/dev/null || true)"
 
-# Not a Keel project (no HANDOVER.md) → never gate. Matters when the keel PLUGIN is installed
+# Not a Keel project (no handover file) → never gate. Matters when the keel PLUGIN is installed
 # globally: without this, every dirty non-Keel repo would have /compact blocked.
-[ -f "$DIR/HANDOVER.md" ] || exit 0
+[ -f "$DIR/HANDOVER.md" ] || [ -f "$DIR/HANDOVER.local.md" ] || exit 0
 
 # Auto-compact backstop: if a CLI ignores the "manual" matcher, still let auto pass.
 printf '%s' "$payload" | grep -q '"trigger"[[:space:]]*:[[:space:]]*"auto"' && exit 0
@@ -52,10 +52,13 @@ case "$verdict" in
     # anyway; this guards projects that skipped the .gitignore hunk) and the stats report it feeds.
     changed="$(git -C "$DIR" status --porcelain 2>/dev/null | grep -vE '\.claude/ritual-log|reports/ritual-stats\.md|^\?\? reports/$')"
     [ -z "$changed" ] && exit 0                                          # clean tree → nothing unsaved
+    # The local record is ignored by git, or untracked for ever: only its age says anything.
+    if [ "$surface" = "HANDOVER.local.md" ]; then
+      [ -n "$(find -L "$DIR/$surface" -mmin -30 2>/dev/null)" ] && exit 0
     # Surface modified in the working tree → the ritual ran (or is running) → fresh enough.
-    [ -n "$(git -C "$DIR" status --porcelain -- "$surface" 2>/dev/null)" ] && exit 0
-    # git cannot see an ignored surface: written in the last 30 min → fresh enough.
-    [ "$surface" = "HANDOVER.local.md" ] && [ -n "$(find "$DIR/$surface" -mmin -30 2>/dev/null)" ] && exit 0
+    elif [ -n "$(git -C "$DIR" status --porcelain -- "$surface" 2>/dev/null)" ]; then
+      exit 0
+    fi
     # Surface committed as the most recent history touching it AND that commit is FRESH (≤30 min):
     # covers "write it → approved commit → compact right after". The freshness bound matters —
     # without it, any session starting from a surface-carrying commit would pass forever.

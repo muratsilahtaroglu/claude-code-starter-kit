@@ -60,6 +60,11 @@ project's own edits of 40–42 into `rules-team.md`, and on a TEAM project (`.cl
 `.claude/agents/team-*.md` exists) propose the one-line `CLAUDE.md` change in the same pass:
 `@rules-team.md` under `@rules.md`. Without it the team loses its rules; the SessionStart hook says so.
 
+**The CI job `kit-tests` needs `requirements/dev.lock` to hold pytest and pytest-xdist.** `.github/` is REVIEW and
+the lock is PROTECTED, so taking the job alone turns CI red. Before proposing that hunk, check the project's own
+lock (`grep -E '^pytest(-xdist)?==' requirements/dev.lock`); if either is missing, propose both changes together: the
+two pins in the project's `dev.txt` and a refreshed lock (the command is in the kit's `dev.txt`), or leave the hunk out.
+
 **If a path matches two buckets, the more protective one wins: PROTECTED > REVIEW > TOOLING**
 (e.g. `config/README.md` is a folder README, but `config/` is PROTECTED → protected).
 

@@ -207,6 +207,70 @@ def test_racing_runs_on_a_stale_short_salt_all_end_on_one_salt(repo):
         assert len(toks) == 1 and len(salt.read_bytes()) == 32, toks
 
 
+def _tool_copy():
+    """A second copy of the tool in this process = a second run: its own salt cache."""
+    spec = importlib.util.spec_from_file_location("tr_copy", TOOL)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def _short_salt(repo):
+    (repo / ".env").write_text("A=1\n")
+    salt = repo / ".git" / "keel" / "secret-salt"
+    salt.parent.mkdir(parents=True)
+    salt.write_bytes(b"short")
+    os.utime(str(salt), (1, 1))
+    return salt
+
+
+def test_a_late_racer_never_moves_the_fresh_salt_aside(repo, monkeypatch):
+    # the race above, made certain: both have CHECKED the short salt, the second renames long after the first
+    pytest.importorskip("fcntl")
+    salt = _short_salt(repo)
+    real, delays = os.rename, iter([0.2, 0.8])
+
+    def slow(a, b):
+        time.sleep(next(delays, 0))
+        real(a, b)
+    monkeypatch.setattr(os, "rename", slow)
+    out = []
+    ts = [threading.Thread(target=lambda m: out.append(m.secret_token(str(repo), str(repo / ".env"))), args=(m,))
+          for m in (_tool_copy(), _tool_copy())]
+    [t.start() for t in ts]
+    [t.join(30) for t in ts]
+    assert len(out) == 2 and len(set(out)) == 1 and len(salt.read_bytes()) == 32
+
+
+def test_a_filesystem_that_cannot_lock_still_repairs_the_salt(repo, monkeypatch):
+    fcntl = pytest.importorskip("fcntl")
+    salt = _short_salt(repo)
+    opened, closed = [], []
+    ro, rc = os.open, os.close
+    monkeypatch.setattr(os, "open", lambda p, *a, **k: (lambda fd: (opened.append((str(p), fd)), fd)[1])(ro(p, *a, **k)))
+    monkeypatch.setattr(os, "close", lambda fd: (closed.append(fd), rc(fd))[1])
+
+    def nolock(*a):
+        raise OSError(37, "No locks available")
+    monkeypatch.setattr(fcntl, "flock", nolock)
+    assert _tool_copy().secret_token(str(repo), str(repo / ".env")).startswith("secret-hmac:")
+    assert len(salt.read_bytes()) == 32
+    lock = [fd for p, fd in opened if p.endswith(".lock")]
+    assert len(lock) == 1 and lock[0] in closed
+
+
+def test_a_salt_lock_that_is_never_released_does_not_hang_the_run(repo, monkeypatch):
+    fcntl = pytest.importorskip("fcntl")
+    salt = _short_salt(repo)
+    with open(str(salt) + ".lock", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        m = _tool_copy()
+        m.SALT_LOCK_S = 0.2
+        t0 = time.time()
+        assert m.secret_token(str(repo), str(repo / ".env")).startswith("secret-hmac:")
+        assert time.time() - t0 < 20 and len(salt.read_bytes()) == 32
+
+
 def test_a_salt_that_is_a_symlink_is_never_followed(repo, tmp_path):
     (repo / ".env").write_text("A=1\n")
     victim = tmp_path / "victim.txt"

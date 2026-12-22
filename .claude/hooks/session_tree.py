@@ -503,6 +503,13 @@ def check(root, sid, surface, agent="", transcript=""):
         with open(p) as fh:                 # re-read AFTER _work: it advances the offsets on disk
             base = json.load(fh)
         sha = _sha(os.path.join(root, surface))
+        if surface in HANDOVERS and surface not in base.get("surfaces", {}):
+            # A baseline from before this surface was tracked says nothing about it. "absent" would read an
+            # old file as just written (one free pass); its mtime tells the two apart.
+            fp = os.path.join(root, surface)
+            if os.path.exists(fp) and os.path.getmtime(fp) <= base.get("at", 0):
+                base["surfaces"] = dict(base.get("surfaces", {}), **{surface: sha})
+                _save(p, base)
         if sha != base.get("surfaces", {}).get(surface, "absent"):
             _checkpoint(p, base, root, surface, sha)
             return "quiet"

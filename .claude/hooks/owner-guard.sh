@@ -73,8 +73,9 @@ EOF
   exit 0
 fi
 
-# Edit|Write|NotebookEdit (any call carrying a file_path): the governance wall.
+# Edit|Write|NotebookEdit (any call carrying a file_path / notebook_path): the governance wall.
 fp="$(field '.get("tool_input", {}).get("file_path", "")')"
+[ -n "$fp" ] || fp="$(field '.get("tool_input", {}).get("notebook_path", "")')"   # NotebookEdit's own name for it
 [ -z "$fp" ] && exit 0
 # NORMALISE before the syntactic match below. Prefix-stripping alone is not a path comparison:
 # './rules.md' and 'docs/../rules.md' name the same governance file and both walked straight

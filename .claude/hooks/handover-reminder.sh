@@ -31,9 +31,11 @@ case "$verdict" in
   *) # nobase / no python: the old test. Ask git about the exact file (an unanchored grep would be
      # fooled by e.g. backend/HANDOVER.md).
      [ -z "$(git -C "$DIR" status --porcelain 2>/dev/null)" ] && exit 0
-     [ -n "$(git -C "$DIR" status --porcelain -- "$surface" 2>/dev/null)" ] && exit 0
-     # git cannot see an ignored surface: its mtime decides.
-     [ "$surface" = "HANDOVER.local.md" ] && [ -n "$(find "$DIR/$surface" -mmin -30 2>/dev/null)" ] && exit 0 ;;
+     if [ "$surface" = "HANDOVER.local.md" ]; then   # ignored by git: only its age says anything
+       [ -n "$(find -L "$DIR/$surface" -mmin -30 2>/dev/null)" ] && exit 0
+     else
+       [ -n "$(git -C "$DIR" status --porcelain -- "$surface" 2>/dev/null)" ] && exit 0
+     fi ;;
 esac
 
 # Telemetry (rules §9 observability): record that the nudge actually FIRED. Without this line a
