@@ -24,7 +24,8 @@
       "Read(./**/*.p12)"
     ],
     "ask": [
-      "Bash(git push:*)"
+      "Bash(git push:*)",
+      "Bash(git reset --hard:*)"
     ],
     "allow": [
       "Bash(git status)",

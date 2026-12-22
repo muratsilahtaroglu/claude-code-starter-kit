@@ -41,6 +41,45 @@
 ## CI security job (summary)
 `pip install --require-hashes -r requirements/base.lock` → `.pth` scan → `pip-audit`. On every PR and `main` push.
 
+## Secret files: what is blocked, and what is not
+
+Three layers protect `.env*`, `secrets/` and `*.key|*.pem|*.p12`. None of them is a wall on its own.
+
+| Way to reach a secret file | Blocked? | By what | Evidence |
+|---|---|---|---|
+| Claude's Read tool | yes | `Read(...)` deny rules in `.claude/settings.json` | tried 2026-12-22 on a fake `.pem` |
+| `cat file`, `sed -n 1p file` in Bash | yes | the same deny rules | tried 2026-12-22, same file |
+| `head`, `tail`, `tee`, `< file` in Bash | yes, per docs | the same deny rules | [permissions docs](https://code.claude.com/docs/en/permissions.md), not tried here |
+| `grep -r pattern .` (the file is not named) | **no** | — | permissions docs |
+| a script that opens the file (`python3 -c "open(...)"`) | **no** | — | permissions docs; when tried in auto mode the auto-mode check refused it, which is not a rule and does not exist in other modes |
+| `git add` of such a file | yes | `block-dangerous.sh` rule 3, then the pre-commit hooks (gitleaks, tracked `.env`) | `tests/unit/test_keel_hooks.py` |
+
+**Closing the two "no" rows — Bash sandboxing (optional, off by default).** With the sandbox on, Claude
+Code applies `Read(path)` deny rules to sandboxed commands *and the programs they start*, at OS level:
+
+```json
+{ "sandbox": { "enabled": true, "allowUnsandboxedCommands": false, "failIfUnavailable": true } }
+```
+
+- `allowUnsandboxedCommands: false` stops a failed command from being retried outside the sandbox;
+  `failIfUnavailable: true` refuses to start instead of silently running without it.
+- `sandbox.filesystem.denyRead` adds paths that only Bash must not read.
+- Linux and WSL2 need `bubblewrap` and `socat`; macOS needs nothing.
+- It also limits where commands may WRITE and which hosts they reach, so try it on the project's real
+  commands first (`make test`, docker, package installs). That is why the kit does not switch it on.
+- The docs say it plainly: sandboxing "isn't a security boundary". Real secrets belong in a secret store
+  (§7.26), and a machine that must not leak them runs Claude Code in a container or VM.
+
+Docs: [setup](https://code.claude.com/docs/en/sandbox-setup.md) ·
+[reference](https://code.claude.com/docs/en/sandbox-reference.md). Not yet run on a kit project.
+
+**Destructive commands.** `block-dangerous.sh` stops a short list outright (deleting root/home/cwd, force or
+mirror push, piping a download into a shell or interpreter), also inside `bash -c '…'`. It is a guard against
+accidents, not against a determined caller: a variable, `eval` or a script file hides the command from it.
+Commands that are normal in one project and a disaster in another are NOT in the list; give them an `ask` or
+`deny` rule in `.claude/settings.json`. The kit ships `ask` for `git push` and `git reset --hard`; candidates:
+`Bash(docker compose down -v:*)`, `Bash(crontab -r:*)`, `Bash(git clean:*)`, your database client.
+
 ## New dependency procedure
 1. Is it actually necessary? Check for typosquatting/name + repo health/download count.
 2. Add to `requirements/base.txt` with `==` → refresh the lock (`pip-compile --generate-hashes`).
