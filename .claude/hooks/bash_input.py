@@ -2,9 +2,9 @@
 """bash_input.py — reads a Bash call for block-dangerous.sh: is it a FOREGROUND WAIT LOOP (rule 5), and
 which scripts does it hand a shell (`shell_scripts`, so rules 1-4 judge `bash -c` bodies too)?
 
-Imported by the hook's inline parse ONLY for rule 5: the command itself (rules 1-4) never depends
-on this file — if it is missing, raises, or overruns its time budget, rule 5 answers "no" and
-rules 1-4 still run. Stdlib only; `wait_loop()` is the API (tests call it directly).
+The command line itself never depends on this file: if it is missing, raises, or overruns its time
+budget, rules 1-4 still judge the outer command; only rule 5 and the `-c` bodies go unread. Stdlib
+only; `wait_loop()` and `shell_scripts()` are the API.
 
 A wait loop = an until/while loop in command position whose CONDITION or OWN body (between its
 `do` and the matching `done`) sleeps >= 5 s (or m/h/d/infinity), run in the foreground. Field

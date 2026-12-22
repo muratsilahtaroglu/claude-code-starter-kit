@@ -6,7 +6,7 @@
 # Contract: tool call as JSON on stdin; exit 2 = BLOCK the call, exit 0 = allow.
 #
 # Two walls, one owner check:
-#  - Edit|Write|NotebookEdit → GOVERNANCE files (the founder's strategy surfaces): PLAN.md · rules.md ·
+#  - Edit|Write|NotebookEdit → GOVERNANCE files (the founder's strategy surfaces): PLAN.md · rules.md · rules-team.md ·
 #    CLAUDE.md · docs/architecture.md · docs/adr/** · .claude/{settings*.json,hooks,skills,agents,
 #    rules,project-owner}. Shared ritual surfaces (HANDOVER/LESSONS/TASKS, src/, tests/) are NEVER
 #    guarded — a developer session must always be able to run the rituals.
@@ -87,7 +87,7 @@ print(os.path.relpath(os.path.normpath(p), os.path.normpath(d)))" 2>/dev/null)"
 [ -n "$rel" ] || rel="${fp#"$DIR"/}"
 
 case "$rel" in
-  PLAN.md|rules.md|CLAUDE.md|docs/architecture.md|docs/adr/*|.claude/settings.json|.claude/settings.local.json|.claude/hooks/*|.claude/skills/*|.claude/agents/*|.claude/rules/*|.claude/project-owner|.claude/keel-caps)
+  PLAN.md|rules.md|rules-team.md|CLAUDE.md|docs/architecture.md|docs/adr/*|.claude/settings.json|.claude/settings.local.json|.claude/hooks/*|.claude/skills/*|.claude/agents/*|.claude/rules/*|.claude/project-owner|.claude/keel-caps)
     deny "$rel" "BLOCKED by .claude/hooks/owner-guard.sh: '$rel' is a GOVERNANCE file — owner-only (owner: @$owner · you: @$me). Developers work their @-assigned TASKS items; plan/architecture/rules/ADR changes are PROPOSED to the owner (or land via a PR the owner reviews). Shared surfaces stay writable: HANDOVER/LESSONS/TASKS, src/, tests/." ;;
 esac
 exit 0

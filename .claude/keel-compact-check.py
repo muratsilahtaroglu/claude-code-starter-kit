@@ -36,6 +36,9 @@ KB_DEFAULTS = {"HANDOVER_KB": 24, "LESSONS_KB": 40, "TASKS_KB": 16, "RULES_KB": 
 FILES = (("CLAUDE.md", "CLAUDE"), ("rules.md", "RULES"), ("HANDOVER.md", "HANDOVER"),
          ("LESSONS.md", "LESSONS"), ("TASKS.md", "TASKS"))
 
+# The import line that loads the team rules (rules.md §10.40-42); same pattern as session-start-reground.sh.
+TEAM_IMPORT = re.compile(r"^@(?:\./)?rules-team\.md\s*$", re.M)
+
 OUT, RED = [], [0]
 
 
@@ -142,6 +145,11 @@ def caps_section(caps):
             i, n = max(long, key=lambda x: x[1])
             info(name + " long lines", "%d over %d chars, longest line %d = %d chars — split into "
                  "one fact each when you next touch them" % (len(long), char_cap, i, n))
+    # The team rules are always-loaded only where CLAUDE.md imports them: counted then, free otherwise.
+    team = read("rules-team.md") if TEAM_IMPORT.search(read("CLAUDE.md") or "") else None
+    if team is not None:
+        total += len(team.encode("utf-8"))
+        info("rules-team.md", "%.1f KB, imported by CLAUDE.md (counted in the total)" % (len(team.encode("utf-8")) / 1024))
     cap_all = caps["CONTEXT_KB"] if "CONTEXT_KB" in caps else max(
         KB_DEFAULTS["CONTEXT_KB"], sum(kb_default(caps, k) for _, k in FILES) * 5 // 6)
     gate("always-loaded total", total <= cap_all * 1024, "%.1f/%d KB" % (total / 1024, cap_all))

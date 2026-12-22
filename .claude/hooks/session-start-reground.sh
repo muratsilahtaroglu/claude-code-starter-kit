@@ -104,6 +104,13 @@ warn_kb() { # $1=file $2=max_kb
 }
 warn_kb "HANDOVER.md" "$kb_H"; warn_kb "LESSONS.md" "$kb_L"; warn_kb "TASKS.md" "$kb_T"
 warn_kb "rules.md" "$kb_R"; warn_kb "CLAUDE.md" "$kb_C"
+# rules-team.md (§10.40-42 in full) is always-loaded only where CLAUDE.md imports it: a solo project
+# does not pay for the team rules. Imported -> counted in the total like the rest.
+team_import=0
+grep -qE '^@(\./)?rules-team\.md[[:space:]]*$' "$DIR/CLAUDE.md" 2>/dev/null && team_import=1
+if [ "$team_import" = 1 ] && [ -f "$DIR/rules-team.md" ]; then
+  total_b=$((total_b + $(wc -c < "$DIR/rules-team.md" 2>/dev/null || echo 0)))
+fi
 if [ "$total_b" -gt $(( kb_ALL * 1024 )) ]; then
   echo "[keel] always-loaded memory totals $((total_b / 1024)) KB (cap ${kb_ALL} KB, CONTEXT_KB) — paid by EVERY session start and again after every compaction."
 fi
@@ -414,6 +421,18 @@ if [ -f "$DIR/.claude/project-owner" ]; then
     echo "[keel] Multi-user project — you are DEVELOPER '@${me_o}' (owner: @${own}). Governance (PLAN/rules/CLAUDE/architecture/ADR/.claude) is owner-only — owner-guard blocks those edits; work your @-assigned TASKS items — START each with the spec briefing (task-SPECIFIC, self-explanatory questions; READ the spec's Comprehension log first — an answered question is never re-asked; rules.md §10.41) — and PROPOSE the rest to the owner."
   elif [ -n "$own" ] && [ -z "$me_o" ]; then
     echo "[keel] .claude/project-owner exists but git user.name is UNSET — owner-guard cannot attribute you (it fails open). Set: git config user.name '<you>'."
+  fi
+fi
+
+# Team rules loaded? A team = a declared owner or agent charters. CLAUDE.md is project-owned, so an
+# update cannot add the import for the project; this line is what keeps a team from silently running
+# without §10.40-42. It cannot print the rules itself: hook output over 10,000 characters is cut to a
+# preview, and that file is larger. Fires at startup, resume and after every compaction until fixed.
+if [ -f "$DIR/.claude/project-owner" ] || ls "$DIR"/.claude/agents/team-*.md >/dev/null 2>&1; then
+  if [ "$team_import" = 0 ] && [ -f "$DIR/rules-team.md" ]; then
+    echo "[keel] TEAM project, but CLAUDE.md does not import the team rules. READ rules-team.md now (§10.40-42 bind this session). Permanent fix, owner/orchestrator: add the line '@rules-team.md' under '@rules.md' in CLAUDE.md."
+  elif [ "$team_import" = 1 ] && [ ! -f "$DIR/rules-team.md" ]; then
+    echo "[keel] CLAUDE.md imports rules-team.md but the file is MISSING — the team rules (§10.40-42) are not loaded. Restore it (/keel-update brings it)."
   fi
 fi
 

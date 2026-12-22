@@ -172,3 +172,9 @@ solo projects with no team are a silent no-op). Origin: a VS Code restart left t
 mapping intact but reset `/list-agents`' display name, and the orchestrator misread "name
 unreachable" as "session dead" (`docs/steering.md` "Addressing: the session name IS the address").
 KIT-OWNED.
+
+`test_keel_team_rules.py` — the team rules (§10.40–42, `rules-team.md`) load only where there is a team:
+a team whose CLAUDE.md lacks the import is told to read them at startup, resume AND compact · a solo
+project and a wired team hear nothing · the size gate counts the file only when imported · every rule
+number 0–42 is still in `rules.md` and every `§N.M` citation points at one. Origin: the outside review
+of 2026-12-22 (`reports/2026-12-22-outside-review.md`). KIT-OWNED.

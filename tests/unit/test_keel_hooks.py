@@ -390,6 +390,7 @@ def test_owner_guard_push(expected, cmd, armed_repo):
 OWNER_EDIT_CASES = [
     # governance surfaces — owner-only
     (BLOCK, "rules.md"),
+    (BLOCK, "rules-team.md"),
     (BLOCK, "PLAN.md"),
     (BLOCK, "CLAUDE.md"),
     (BLOCK, "docs/architecture.md"),

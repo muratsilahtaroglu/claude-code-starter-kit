@@ -93,7 +93,7 @@ PROFILES = {
 
 # Per-LINE caps for every always-loaded file (see header: THE SECOND BLIND SPOT). Keyed by the file
 # name AT THE PROJECT ROOT — a `docs/x/TASKS.md` is not @-imported and is not guarded here.
-LINE_CAPS = {"CLAUDE.md": "CLAUDE", "rules.md": "RULES", "HANDOVER.md": "HANDOVER",
+LINE_CAPS = {"CLAUDE.md": "CLAUDE", "rules.md": "RULES", "rules-team.md": "RULES", "HANDOVER.md": "HANDOVER",
              "LESSONS.md": "LESSONS", "TASKS.md": "TASKS"}
 LINE_CHARS_DEFAULT = 400
 

@@ -1,0 +1,180 @@
+# 2026-12-22 — outside review of the kit: what changed and why
+
+An outside session reviewed the kit at `82f4fc9`. The owner approved the changes below and asked for a pass
+over `rules.md`. This file keeps the evidence that used to sit inside the rules.
+
+## What the review found, checked
+| Claim | Verdict |
+|---|---|
+| ~49 KB loaded in every session, 37 KB of it `rules.md` | true (48,953 bytes measured) |
+| `block-dangerous.sh` lets 12 listed commands through | true; 4 were inside the hook's own stated scope, the rest are project-specific or the permission layer's job |
+| Secret files can be read with `cat` | false: the `Read` deny rules stop `cat` and `sed` (tried). A script that opens the file is not covered |
+| No measurement shows the kit helps | true. Plan: `reports/2026-12-22-kit-vs-no-kit-plan.md` |
+
+## Size of the always-loaded files (bytes)
+| File | Before | After, solo | After, team |
+|---|---|---|---|
+| `CLAUDE.md` | 3,833 | 3,942 | 3,942 |
+| `rules.md` | 37,103 | 19,819 | 19,819 |
+| `rules-team.md` | — | not loaded | 12,302 |
+| `HANDOVER.md` | 3,070 | 3,070 | 3,070 |
+| `LESSONS.md` | 3,580 | 3,580 | 3,580 |
+| `TASKS.md` | 1,367 | 1,367 | 1,367 |
+| **total** | **48,953** | **31,778** | **44,080** |
+
+Whole context at the first call of a session (system prompt included), same instrument, one run each:
+before **41,229** tokens · solo **34,851** (−6,378) · team **39,562** (−1,667).
+
+## What left `rules.md`
+- **§10.40–42 in full** → `rules-team.md`, imported by CLAUDE.md on team projects only. The parts that bind
+  a solo project stay in `rules.md` under the same numbers.
+- **§0 bootstrap text** → `docs/bootstrap.md` (needed in the first session only).
+- **§1.4, §9.31–33, §10.37–39** were shortened: prose repeated in `docs/memory-files.md`, and field stories.
+  No rule number was removed. The old wording is kept below, verbatim.
+
+A hook cannot load the team rules itself: Claude Code cuts hook output over 10,000 characters to a preview
+([hooks docs](https://code.claude.com/docs/en/hooks.md)), and that file is larger. So the import line does the
+loading, and the SessionStart hook only checks that a team has it.
+
+### Live check that the import does what it should (2026-12-22, Claude Code 2.1.351)
+Headless sessions in two copies of the template that differ only in the `@rules-team.md` line. A probe word was
+put into `rules-team.md` only; an `InstructionsLoaded` hook logged every loaded file.
+
+| Copy | Startup | `--resume` | After a real `/compact` |
+|---|---|---|---|
+| solo (no import) | not loaded, word unknown | not loaded, word unknown | not loaded, word unknown |
+| team (import) | loaded, word known | loaded, word known | loaded, word known |
+
+Instrument note: the first runs sat in Claude Code's own scratch folder, where NO project memory loads, and
+read as "the import does not work". Run such a probe in an ordinary directory.
+
+## The old wording, verbatim
+
+### Rule 4
+
+> 4. **`HANDOVER.md` is updated BEFORE every compact/session end** (before a manual compact, the
+>    `/keel-compact` skill bundles this + the cap check, then hands off to `/compact`) — one dated **session block** (newest
+>    first) with (a) completed, (b) tried-and-failed (so they aren't retried), (c) latest updates,
+>    (d) next steps — in ENGLISH (machine-read memory, §9.31). **Hard cap: max 3 blocks / ~150 lines** (it is `@`-imported into every session — bloat
+>    is a per-session token tax and an adherence tax) — and in KB, ONE FACT PER LINE (a per-line cap is enforced: a line
+>    cap alone stayed green while one line reached 135 KB). Refresh the block at each WORK BLOCK's end, not only
+>    at session end. On overflow run **`/keel-distill`** (§9.33): oldest
+>    block's critical facts → `LESSONS.md`, raw block → `docs/handover-archive.md` verbatim. Default is a
+>    **single root** handover. On large multi-area projects the AI may create **per-area handovers**
+>    (`<area>/HANDOVER.md`, e.g. backend/frontend/agent) when an area needs its own — the root then indexes
+>    them (program-level + links). Whenever it creates one it **registers the structure in
+>    `docs/architecture.md`** (§1.6) and wires a nested `<area>/CLAUDE.md` `@`-import. Split only when the
+>    single file grows unwieldy — see `HANDOVER.md` → "Scaling: per-area handovers".
+
+### Rule 31
+
+> 31. **Hot-path critical notes (`LESSONS.md`).** The MOMENT the user corrects the AI, an approach fails,
+>     a must-run/periodic test is identified, or a mid-project rule is agreed — the AI asks **"shall I
+>     note this?"** and on approval appends an atomic, dated, tagged line (`[rule] [test] [fail] [gotcha]`)
+>     to `LESSONS.md` **immediately** — never "at compact time" (a session can die before compact runs).
+>     **Read before you append** (the file is already in context — this costs nothing): does an entry
+>     already say it (strengthen that one, keep its date), CONTRADICT it (the older one may be the
+>     retired-correction line of a lesson measured wrong — then you are about to re-learn it), or has
+>     it graduated (a `## Index` router line means the knowledge lives in a rule/skill/ADR/doc now)?
+>     `LESSONS.md` differs from `rules.md`: rules = the constitution written at project start; lessons =
+>     critical user↔AI knowledge **accumulated during** the project. **Machine-memory language =
+>     ENGLISH:** HANDOVER/LESSONS/worker boards are read by sessions, not humans — EN costs fewer
+>     tokens per always-imported line; write them in English on every project regardless of the
+>     project language (the user's verbatim words may stay quoted in their language; human surfaces —
+>     TASKS/PLAN/reports/docs — follow the project language; owner-facing questions are surfaced in
+>     CHAT in the project language (on teams: by the orchestrator only, §10.42), the file line stays EN — and a LANGUAGE-SPECIFIC domain fact
+>     (morphology, a locale's casing/collation trap) keeps its example in that language: translating
+>     the example destroys the lesson).
+
+### Rule 32
+
+> 32. **Task board (`TASKS.md`).** Cross-session tasks live in `TASKS.md` (built-in todos are session
+>     scratch only). Work ONLY from `## Now` (max 3–5); every item has a verifiable `done-when:`; a
+>     finished item is marked `[x]` immediately and **deleted at `/keel-handover`** as its one-liner lands in
+>     the new HANDOVER block (a) — git is the archive; mid-session discoveries get one line in
+>     `## Discovered` immediately, triaged at session end.
+>     **Ids are per-lane and stable** (`co1`,`fro2`): a lane's lowercase prefix is fixed when the
+>     lane is born, numbers are allocated by the ORCHESTRATOR only, and an id is NEVER renamed or
+>     reused — reports, `scratch/<id>/` and citations carry it (§10.40). Reassignment moves the id
+>     WITH the work; per-agent throughput is counted from the author folder, not the prefix.
+
+### Rule 33
+
+> 33. **Consolidation (`/keel-distill`).** The caps are SOLO DEFAULTS — a team project tunes them in
+>     `.claude/keel-caps` (§10.40); the SessionStart hook reads that file, skills/headers follow it. Memory
+>     written but never reviewed degrades: when caps hit (defaults: HANDOVER > 3 blocks/~150 lines, LESSONS > ~250, TASKS >
+>     ~100 lines) or every ~5 sessions, run `/keel-distill` — rotate old blocks (critical → LESSONS,
+>     raw → `docs/handover-archive.md` **verbatim**), dedup/merge lessons, and work BOTH exits — the
+>     file has an inflow valve (the per-entry budget) and fills to its cap whenever these idle: a lesson
+>     proven WRONG is **retired** (moved verbatim to `docs/lessons-retired.md` with its refutation;
+>     ONE corrective line stays here — never silently deleted, never left as a `SUPERSEDED` stub paying
+>     rent in an always-loaded file); a lesson still TRUE after ~3 applications is **promoted** into
+>     rules (conduct) / skills (procedure) / ADRs (decision) / docs (domain fact) (file-scoped ones → a
+>     `paths:`-scoped `.claude/rules/` rule, or a `paths:`-scoped SKILL when the cluster must survive
+>     a mid-task compaction; **promotion DELETES the entry** — its one pointer is a router line in
+>     LESSONS `## Index`, never a "moved to X" stub), and lint for contradictions. **A third exit —
+>     COOL:** an entry still true but no longer CITED (from `## Index` or any report/spec/ADR — the
+>     measurable proxy for "applied") moves verbatim to `docs/retro/<YYYY-MM>.md` with one router line
+>     left; cooling is neither deletion nor retirement (`docs/retro/README.md`).
+>     **A memory file's HEADER is doctrine, not state:** it says how the file works, is written once and
+>     frozen, and carries no date, measurement, pending decision, cap NUMBER (`.claude/keel-caps` is the
+>     authority — a copy drifts) or chat quote; those go in the BODY or the proper board. Detail that
+>     merely restates these rules lives in `docs/memory-files.md`, not in a header paid every session.
+
+### Rule 37
+
+> 37. **Ground before you build.** When not confident that an API, mechanism, or approach works the way
+>     you're about to use it (unfamiliar library, framework hook, architectural pattern), do NOT invent it
+>     from memory — hallucinated APIs are common and confidently wrong. Check prior art cheapest-first:
+>     `LESSONS.md`/ADRs + existing code patterns → official docs → a research sub-agent for anything bigger.
+>     State where you verified it ("per docs X"); no citable source = say you're unsure and check first.
+>     **Proportionality:** skip for trivial one-sentence diffs or things already verified this session.
+>     **A surprising measurement indicts your own INSTRUMENT first.** Before reporting "the system is
+>     wrong", re-derive the reference: assumed window/argument semantics, invented parameters, defaults
+>     that don't match, raw vs. deduplicated counting, output ORDER, and a matcher's AXIS — basename and
+>     path are different keys and mixing them fails BOTH ways: an exemption keyed by basename spares every
+>     same-named file (one `README.md` entry exempted 25), a check matching only paths calls basename-only
+>     references dead (~54% false staleness). Exempt by PATH, resolve by BASENAME. Report the discrepancy
+>     only once the instrument
+>     is cleared — and say which side you checked. **The MECHANISM sentence is a separate claim:** a right verdict
+>     can carry a wrong explanation nobody re-checks (field: six in one day) — falsify it too, or write
+>     "unmeasured". (Field: bit four times in one project; a probe's
+>     exclusive `< end` against a tool's inclusive end manufactured a suspiciously clean ratio, and a
+>     raw `count()` reference read ~17% high on unmerged row versions — the TOOL was right both times.)
+
+### Rule 38
+
+> 38. **Rule budget.** Capped like the memory files: **~400 lines**, `.claude/keel-caps`-tunable (the
+>     SessionStart hook warns on overflow). A new rule must earn its slot — merge it into an existing
+>     rule, retire one, or promote the behavior to a hook/permission (enforced beats written); a
+>     constitution too long to hold in attention is decoration. **Measure, do not quote:** the stock
+>     TEMPLATE is what `wc -l rules.md` says on a fresh clone (~393 at v0.8.39), so your project's own
+>     rules get the REMAINDER — check it before adding, and if the remainder is too thin the answer is
+>     to retire template text or raise `RULES` in `.claude/keel-caps`, not to squeeze. A hard-coded
+>     pair here rots: the previous "~290 / ~110" was written once and was 50 lines stale within a
+>     fortnight, in the very rule that forbids a copied cap number (§9.33). (It was ~300 total until
+>     2026-08-18, which measured out as ~6 lines for the project and
+>     forced every real project to raise the cap on day one — the default was wrong, not the projects.)
+>     Template text that merely restates a skill is compressed to the invariant + the pointer.
+
+### Rule 39
+
+> 39. **Fix the class, not the instance.** When a fix targets one failing case (a query, a test, an input),
+>     find the mechanism-level cause and fix THERE — never hard-wire case-specific instructions into
+>     runtime prompts or code so one example passes. Verified = a **variant case the fix was not built on**
+>     also passes + the original failing case joins the regression/golden set (§2.8, `tests/fixtures/`).
+>     A deliberate point-fix is OK only when **declared**: "point fix — generalize later" in TASKS/LESSONS.
+>     **FAILs count per CLASS, not per round label** (r8b, r9c, a sibling id on the same defect = ONE
+>     tally). **2nd FAIL of a class → ACCEPTANCE SET first:** every form seen so far in one set; the next
+>     round ships an offline table of the candidate fix over it (escapes AND misfires) before any wip.
+>     **3rd FAIL stops the patch loop:** reopen the APPROACH (epic? wrong layer? owner desk?) — one escape
+>     closed per round is a closed list chasing an open class (field: grammar rules r9/r11; a class ran
+>     14+ rounds while counted per label).
+>     **A CLASS-shaped task names its SURFACES first.** When the done-when is a property that must hold
+>     EVERYWHERE (a language, a permission, a unit, a date format), the spec enumerates the surfaces —
+>     found by a SEARCH, not from memory — and that list IS the done-when. Skip it and the property is
+>     fixed one surface per round, each next one discovered only when the owner tests again: field case,
+>     one product's English support took 28 deliveries across 4 lanes over 20 days, every one correct.
+>     Proving a fix by REMOVING it (revert-sensitivity) has a mandatory order: fix → tests green →
+>     **COMMIT** → remove → show the break → restore (on an UNCOMMITTED fix the `git checkout` ending
+>     the probe deletes the fix too); remove in file+suite order — a cached loader hides it otherwise.

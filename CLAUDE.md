@@ -56,7 +56,8 @@ parameters from `config/<env>.yaml` selected by `ENV` (see `config/README.md`).
   `verifier`). Which mechanism for what (skill vs subagent vs rule vs hook) → `docs/steering.md`.
 - Throwaway/experimental code only in `scratch/<subfolder>/`, with a 1-line purpose comment at the top.
 - Every structural change → `docs/architecture.md`. Every phase end → docs + HANDOVER.md (approved commit+push).
-- Tests live in `tests/{unit,integration,e2e,fixtures}/`. Detailed rules: `rules.md`.
+- Tests live in `tests/{unit,integration,e2e,fixtures}/`. Detailed rules: `rules.md` (a TEAM project also
+  imports `rules-team.md`, right under `rules.md` above; the team wizards add the line).
 - Enforcement lives in `.claude/`: `settings.json` permissions + `hooks/` (block dangerous/secret commands,
   handover reminder, pre-compact snapshot, session-start re-ground). Rules are guidance; hooks/permissions
   are enforced.

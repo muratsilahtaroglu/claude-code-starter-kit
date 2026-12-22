@@ -33,7 +33,7 @@ git -C /tmp/keel-latest rev-parse --short HEAD   # record for the handover line
   tuned caps + board config + test-receipt inputs + entry-budget baseline) ·
   `.claude/agents/team-*.md` (project agent-team charters, owner-authored — the kit ships none;
   `.claude/agent-team-sessions` is git-ignored and never syncs).
-- **REVIEW — likely tailored; full diff, apply hunk-by-hunk with approval:** `rules.md` ·
+- **REVIEW — likely tailored; full diff, apply hunk-by-hunk with approval:** `rules.md` · `rules-team.md` ·
   `.claude/settings.json` (permissions merge = union, keep the project's) · `.gitignore` ·
   `.pre-commit-config.yaml` · `pyproject.toml` · `Makefile` · `Dockerfile*` · `.dockerignore` ·
   `docker-compose.yml` · `.editorconfig` · `.github/*` (workflows + PR template) ·
@@ -47,10 +47,16 @@ git -C /tmp/keel-latest rev-parse --short HEAD   # record for the handover line
 - **TOOLING — template-owned; summarize changes, one approval for the batch:** `.claude/skills/**` ·
   `.claude/hooks/**` · `.claude/git-hooks/**` · `.claude/*.py` · `.claude/keel_board/**` (the work-board tool) · `.claude/pytest_plugins/**` (`keel_netguard` + `keel_readset`, loaded by `make test`) · `.claude/claude-launch-wrapper.sh` (kit-owned tools that sit at the `.claude/` root — team-addresses, ritual-report, the launch wrapper) · `.claude/agents/{researcher,verifier,auditor,observer,README}.md` · `.claude/rules/README.md`
   (+ example) · `tests/unit/test_keel_*.py` · `docs/security.md` · `docs/steering.md` ·
-  `docs/memory-files.md` · `.claude/keel-caps.example` (the key reference; the project's own
+  `docs/memory-files.md` · `docs/bootstrap.md` · `.claude/keel-caps.example` (the key reference; the project's own
   `.claude/keel-caps` stays PROTECTED) ·
   `docs/adr/0000-adr-template.md` · `docs/adr/README.md` · `docs/assets/` · `CONTRIBUTING.md`
   (kit-meta by its own first line) · folder `README.md`s.
+
+**The §10.40–42 split (kits before 2026-12-22 had the team rules inside `rules.md`):** `rules.md` now keeps
+only their short form and `rules-team.md` holds the full text. Take the two hunks TOGETHER, carry the
+project's own edits of 40–42 into `rules-team.md`, and on a TEAM project (`.claude/project-owner` or
+`.claude/agents/team-*.md` exists) propose the one-line `CLAUDE.md` change in the same pass:
+`@rules-team.md` under `@rules.md`. Without it the team loses its rules; the SessionStart hook says so.
 
 **If a path matches two buckets, the more protective one wins: PROTECTED > REVIEW > TOOLING**
 (e.g. `config/README.md` is a folder README, but `config/` is PROTECTED → protected).

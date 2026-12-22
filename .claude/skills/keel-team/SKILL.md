@@ -41,6 +41,9 @@ TASKS board, and setup authority is the owner's in both.
 ## 2. Apply — each piece shown, approved, nothing silent
 - `.claude/project-owner` (if new) — arms owner-guard: governance files + non-owner `main` pushes
   are blocked from then on.
+- **`CLAUDE.md`:** add the line `@rules-team.md` directly under `@rules.md` — it loads the full team
+  rules (§10.40–42) in every session from now on. Solo projects do not have it; the SessionStart hook
+  complains while a team exists without it.
 - **TASKS:** `## Now` goes per-person (~2–3 items each), items carry `@owner` (+ `due:` for sprint
   targets); `## Review` is born at the first developer handover and follows review-v2 (file-first,
   four states, routing = orchestrator/owner).

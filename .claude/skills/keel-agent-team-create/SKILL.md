@@ -129,6 +129,8 @@ statuses/`## Review` moves → TASKS · findings promoted → LESSONS with `@<na
 index lines appended/flipped · requests answered.
 
 ## 3. Seed the board + folders + records (with the same approval)
+- `CLAUDE.md`: the line `@rules-team.md` directly under `@rules.md` (if missing) — it loads the full team
+  rules (§10.40–42) in every session; the SessionStart hook complains while a team exists without it.
 - TASKS `## Now`: a `### <name>` lane heading per worker (the orchestrator holds no items).
 - `reports/team/<name>/` folder per agent + its `##` section in the `reports/team/README.md` index
   + a seeded `board.md` per worker with the three sections (lane mirror · findings inbox · requests).
