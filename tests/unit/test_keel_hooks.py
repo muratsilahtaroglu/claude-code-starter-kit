@@ -2273,3 +2273,90 @@ def test_block_dangerous_tags_its_log_line_with_the_session_s_agent(tmp_path):
     rc, _ = run_hook("block-dangerous.sh", {"session_id": "sid-bob", "tool_name": "Bash",
                                             "tool_input": {"command": "echo 'two\nlines' && ls"}}, p)
     assert rc == 0                                   # a multi-line command still parses as the command
+
+
+# --------------------------------------------------------------------------
+# push-batch.sh — one batch of pushes per boundary (rules.md §6.15)
+# --------------------------------------------------------------------------
+
+def push_event(event, cmd="git push origin main", sid="sess-A", out="To host:r.git\n   a..b  main -> main"):
+    p = {"hook_event_name": event, "session_id": sid, "tool_name": "Bash", "tool_input": {"command": cmd}}
+    if event == "PostToolUse":
+        p["tool_response"] = {"stdout": out, "stderr": ""}
+    return p
+
+
+@pytest.fixture
+def push(tmp_path):
+    (tmp_path / ".claude").mkdir()
+
+    def go(cmd="git push origin main", sid="sess-A", out="To host:r.git\n   a..b  main -> main"):
+        """One push attempt as Claude Code runs it: PreToolUse, then PostToolUse if it was allowed."""
+        rc, text = run_hook("push-batch.sh", push_event("PreToolUse", cmd, sid), tmp_path)
+        if rc == ALLOW:
+            assert run_hook("push-batch.sh", push_event("PostToolUse", cmd, sid, out), tmp_path)[0] == 0
+        else:
+            assert "HELD" in text and "run the same command again" in text
+        return rc
+
+    go.root = tmp_path
+    go.log = lambda line: (tmp_path / ".claude/ritual-log").open("a").write(f"2026-12-22 10:00:00 {line}\n")
+    return go
+
+
+def test_a_second_push_is_held_once_and_the_retry_passes(push):
+    assert [push() for _ in range(5)] == [ALLOW, BLOCK, ALLOW, BLOCK, ALLOW]
+
+
+@pytest.mark.parametrize("line", ["compact manual", "compact manual STALE-DISK: session changed the tree, x untouched",
+                                  "skill keel-phase-review", "command keel-compact", "typed /keel-compact"])
+def test_a_boundary_frees_the_next_push(push, line):
+    assert push() == ALLOW
+    push.log(line)
+    assert [push(), push()] == [ALLOW, BLOCK]
+
+
+@pytest.mark.parametrize("line", ["compact auto", "session-start compact", "nudge handover", "skill keel-continue",
+                                  "@bob compact manual"])
+def test_what_is_not_this_session_s_boundary_does_not(push, line):
+    assert push() == ALLOW
+    push.log(line)
+    assert push() == BLOCK
+
+
+def test_sessions_do_not_count_each_other_and_a_team_boundary_is_matched_by_agent(push):
+    (push.root / ".claude/agent-team-sessions").write_text("sess-A lead 2026-12-22\nsess-B bob 2026-12-22\n")
+    assert [push(), push(sid="sess-B"), push(sid="sess-C")] == [ALLOW] * 3
+    push.log("@bob compact manual")
+    assert [push(), push(sid="sess-B")] == [BLOCK, ALLOW]
+
+
+@pytest.mark.parametrize("cmd,out", [
+    ("git push --dry-run origin main", "x"), ("git push origin main", "Everything up-to-date"),
+    ("git push origin main 2>&1 | tail -3", " ! [rejected]  main -> main (fetch first)\nerror: failed to push some refs"),
+    ("git -C /elsewhere push", "x"), ("git commit -m 'then git push it'", "x"), ("echo git push", "x"),
+    ("cat > n.md <<'EOF'\ngit push origin main\nEOF", "x"), ("git stash push -m wip", "x"),
+])
+def test_what_is_not_a_successful_push_of_this_repo_is_not_counted(push, cmd, out):
+    assert push(cmd, out=out) == ALLOW
+    assert push() == ALLOW
+
+
+@pytest.mark.parametrize("cmd", ["git add a && git commit -m x && git push", "git -c a.b=c push origin main",
+                                 "bash -c 'git push origin main'", "FOO=1 git push", "make t; git push --tags",
+                                 "git push -u origin topic 2>&1 | tail -3"])
+def test_every_spelling_of_a_push_counts(push, cmd):
+    assert push(cmd) == ALLOW
+    assert push(cmd) == BLOCK
+
+
+def test_the_allowance_is_tunable_and_zero_turns_it_off(push):
+    (push.root / ".claude/keel-caps").write_text("PUSHES=2  # two\n")
+    assert [push() for _ in range(3)] == [ALLOW, ALLOW, BLOCK]
+    (push.root / ".claude/keel-caps").write_text("PUSHES=0\n")
+    assert [push() for _ in range(3)] == [ALLOW] * 3
+
+
+def test_push_batch_fails_open(tmp_path):
+    for payload in ({}, {"tool_name": "Bash", "tool_input": None, "x": "push"}, push_event("PreToolUse", sid="")):
+        assert run_hook("push-batch.sh", payload, tmp_path)[0] == ALLOW     # and no .claude/ dir at all

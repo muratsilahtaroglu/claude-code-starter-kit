@@ -20,6 +20,10 @@
 # AUDIT_COMMITS=25        # commits since .claude/last-audit before SessionStart nudges /keel-audit
 #                         # (busy agent-team repos: 150–200 — the audit is an expensive sub-agent run)
 #
+# --- git ---
+# PUSHES=1                # pushes a session may make per boundary (/keel-compact · phase end) before
+#                         # push-batch.sh holds the next one once; 0 = off (a topic branch pushed for CI)
+#
 # --- agent teams ---
 # AGENT_MEMORY=8000       # BYTES of reports/team/<agent>/memory.md the agent-memory hook injects
 #                         # (≈ chars in English; the whole output is kept under Claude Code's 10k hook cap;
