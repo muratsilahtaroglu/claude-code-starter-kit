@@ -62,13 +62,12 @@
     subagents live in `.claude/agents/`: `researcher` (cited prior-art scouting), `verifier`
     (adversarial "try to refute it" checks) and `auditor` (rules-compliance spot-check via `/keel-audit`).
     Mechanism guide: `docs/steering.md`.
-    **Self-check before you deliver:** nothing is marked `delivered` straight from your own keyboard —
-    an INDEPENDENT sub-agent code-reviews the diff first (scope: changed files + what the `done-when`
-    CLAIMS; a measurement claim gets its probe re-run — where policy denies a worker sub-agents, §10.41
-    names the routed-review substitute), findings fixed and re-reviewed until clean;
-    the orchestrator gates its OWN changes the same way before committing. Its output still isn't
-    taken blindly (verify each finding, record why one was rejected), and it never replaces §10.41's
-    routed review — you still don't pick your own official reviewer.
+    **Self-check before you deliver (T2 work, §10.41):** never mark it `delivered` straight from your own
+    keyboard — an INDEPENDENT sub-agent reviews the diff first (changed files + what the `done-when`
+    CLAIMS; a measurement gets its probe re-run), findings fixed and re-reviewed until clean. T0/T1 need
+    the done-when run once, not this. On a team the orchestrator gates ALL its OWN changes this way before
+    committing; where policy denies a worker sub-agents, a routed review session replaces it. Verify each
+    finding, record why one was rejected; you still never pick your own official reviewer.
 
 ## 5. Security (application)
 12. **Secrets are never committed/pushed.** `.env` is git-ignored; only `.env.example` (with empty
@@ -82,7 +81,8 @@
 
 ## 6. Version control (host-agnostic: GitHub / GitLab / Gitea / none)
 15. **Commit at every meaningful unit of work; PUSH in a batch at a boundary** (phase end, or session end /
-    `/keel-compact`) — ONE approval, not a prompt per commit. Push happens **only after user approval** (the
+    `/keel-compact`) — ONE approval, not a prompt per commit; a hook holds a second push since the last
+    boundary once (`PUSHES` in `.claude/keel-caps`). Push happens **only after user approval** (the
     `ask` on push stays — the enforced backstop, never removed). Host files set at bootstrap (§0a): GitHub
     `.github/`; GitLab `.gitlab-ci.yml` + MR templates; **no remote** = commit locally only.
 16. Commit messages are descriptive + tagged with phase/work item (e.g. `phase1: <feature>`). Commits are
@@ -102,37 +102,22 @@
     `git checkout HEAD -- <file>` and re-apply when in doubt.
 19. Handover + docs updates go out in the same push round as the code.
 
-## 7. Supply-chain / dependency security (details: docs/security.md)
-20. **Exact version pinning:** all dependencies pinned with `==`; **`>=`, `~=`, `^` are FORBIDDEN**
-    (supply-chain attack prevention). All dependency files live in `requirements/`: direct deps in
-    `requirements/base.txt`; full transitive + **hash** lock in `requirements/base.lock`
-    (`pip-compile --generate-hashes`); dev tooling in `requirements/dev.{txt,lock}`. (For Node: lockfile + `npm ci`.)
-21. **Hash-verified install:** `pip install --require-hashes -r requirements/base.lock`.
-22. **Container:** multi-stage build + **non-root** (`USER appuser`) + **`.pth` injection scan**
-    (high-signal pattern). `.dockerignore` prevents `.env`/secrets from leaking into the image.
-23. **New dependency:** question its necessity + check for typosquatting/repo health → add with `==` →
-    refresh the lock → `pip-audit` → rebuild/test.
-24. **CI:** a security job runs on every PR/`main` push (pip-audit + hash-verify + `.pth` scan) —
-    **shaped to the §6 contribution model:** fork PRs receive NO repo secrets, so the gating suite must
-    pass secret-less (a live-cred/network test SKIPs, never fails); a bootstrap that pruned `.github/`
-    reverses the prune at team scale-up (ADR addendum, never a silent re-add).
-25. **If a dependency-attack is suspected:** follow the **emergency checklist** in docs/security.md.
-26. In production, secrets live in Vault/a secret store; network egress is allowlisted. Roadmap: SBOM,
-    Sigstore, Dependabot/Renovate + manual approval, private package mirror.
+## 7. Supply-chain / dependency security (how and why: docs/security.md)
+20. **Pin every dependency with `==`**; `>=`, `~=`, `^` are FORBIDDEN. Direct deps in `requirements/base.txt`,
+    the hash lock in `requirements/base.lock`, dev tools in `requirements/dev.{txt,lock}` (Node: lockfile + `npm ci`).
+21. **Install by hash:** `pip install --require-hashes -r requirements/base.lock`.
+22. **Containers** are multi-stage, **non-root**, scanned for `.pth` injection; `.dockerignore` keeps secrets out.
+23. **New dependency:** is it needed? typosquat/repo health? → pin → refresh the lock → `pip-audit` → test.
+24. **CI** runs the security job on every PR/`main` push. Fork PRs get NO repo secrets, so the gating suite
+    passes without them (a live-credential test SKIPs, never fails).
+25. **Suspected dependency attack:** the emergency checklist in docs/security.md.
+26. **Production** secrets live in a secret store; network egress is allowlisted.
 
-## 8. Research (optional, opt-in — ask first)
-27. **Ask before researching.** External research (GitHub, articles/papers, LinkedIn, Hugging Face, the
-    web) runs **only when the user opts in** — offered at bootstrap (§0d) or on request. If declined, skip
-    it silently. The reusable workflow is the `/keel-research` skill (`.claude/skills/keel-research/`), which
-    delegates to the `researcher` subagent (`.claude/agents/`).
-28. **Layout:** findings live under `research/<platform>/` — one subfolder per source (`github/`,
-    `articles/`, `linkedin/`, `huggingface/`, `web/`, ...). Each keeps a `findings.md` (distilled, cited
-    notes) + raw downloads under `research/<platform>/downloads/` (git-ignored — large/copyrighted, not
-    committed). See `research/README.md`.
-29. **Verify, don't trust (per §4).** Web/sub-agent findings are verified before use; every claim in a
-    `findings.md` carries its **source URL** + a confidence note, and low-signal/paywalled sources are flagged.
-30. `research/` is the **evidence trail**, not the final architecture — conclusions that drive a decision
-    go into an **ADR** or `docs/`.
+## 8. Research (opt-in)
+27. **Ask before researching externally**; declined → skip it silently. The workflow is `/keel-research`.
+28. **Layout:** `research/<platform>/findings.md`; raw downloads are git-ignored (`research/README.md`).
+29. **Verify, don't trust (§4):** every claim carries its source URL + a confidence note.
+30. `research/` is evidence; a conclusion that drives a decision goes into an **ADR** or `docs/`.
 
 ## 9. Session memory (HANDOVER · LESSONS · TASKS) — surviving tens of compactions
 > The context window is volatile RAM; the repo is durable disk. Everything `@`-imported (CLAUDE.md,
@@ -140,7 +125,7 @@
 > written to disk. Conversation-only agreements are summarized away. Hence:
 31. **Hot-path critical notes (`LESSONS.md`).** The MOMENT the user corrects the AI, an approach fails, a
     must-run test is identified, or a mid-project rule is agreed — ask **"shall I note this?"** and on
-    approval append one atomic, dated, tagged line (`[rule] [test] [fail] [gotcha]`) **immediately**, never
+    approval (or at once, where the owner has waived the question) append one atomic, dated, tagged line (`[rule] [test] [fail] [gotcha]`) **immediately**, never
     "at compact time". **Read before you append:** an entry that already says it → strengthen that one ·
     one that CONTRADICTS it → it may be the correction of a lesson measured wrong · an `## Index` line →
     the knowledge graduated. **Machine-memory language = ENGLISH:** HANDOVER, LESSONS and worker boards
@@ -197,7 +182,8 @@
     permission, a unit, a date format), the spec lists the surfaces — found by a SEARCH, not from memory —
     and that list IS the done-when.
     **Proving a fix by REMOVING it** has a mandatory order: fix → tests green → **COMMIT** → remove → show
-    the break → restore (uncommitted, the restoring `git checkout` deletes the fix too).
+    the break → restore (uncommitted, the restoring `git checkout` deletes the fix too). Remove it in
+    file+suite order: a cached loader can let the broken test PASS alone and fail only in the suite.
 40. **Team scale-up** — full text: `rules-team.md` (see the note at the end). Binds solo work too: caps are
     tuned in **`.claude/keel-caps`** — the AI proposes, the owner approves, never raised silently. Work
     that does not finish in one round is an **EPIC** `E-<name>` with its body in an ADR/spec; the board

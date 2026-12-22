@@ -40,6 +40,8 @@
 
 ## CI security job (summary)
 `pip install --require-hashes -r requirements/base.lock` → `.pth` scan → `pip-audit`. On every PR and `main` push.
+Shape it to the contribution model (rules §6): fork PRs receive no repo secrets, so the gating suite must pass
+without them. If bootstrap pruned `.github/`, a team scale-up brings it back as an ADR addendum, never silently.
 
 ## Secret files: what is blocked, and what is not
 

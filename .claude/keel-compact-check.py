@@ -148,8 +148,9 @@ def caps_section(caps):
     # The team rules are always-loaded only where CLAUDE.md imports them: counted then, free otherwise.
     team = read("rules-team.md") if TEAM_IMPORT.search(read("CLAUDE.md") or "") else None
     if team is not None:
-        total += len(team.encode("utf-8"))
-        info("rules-team.md", "%.1f KB, imported by CLAUDE.md (counted in the total)" % (len(team.encode("utf-8")) / 1024))
+        size, kb_cap = len(team.encode("utf-8")), kb_default(caps, "RULES")
+        total += size
+        gate("rules-team.md", size <= kb_cap * 1024, "%.1f/%d KB, imported by CLAUDE.md" % (size / 1024, kb_cap))
     cap_all = caps["CONTEXT_KB"] if "CONTEXT_KB" in caps else max(
         KB_DEFAULTS["CONTEXT_KB"], sum(kb_default(caps, k) for _, k in FILES) * 5 // 6)
     gate("always-loaded total", total <= cap_all * 1024, "%.1f/%d KB" % (total / 1024, cap_all))

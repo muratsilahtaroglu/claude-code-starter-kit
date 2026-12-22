@@ -108,4 +108,8 @@ def test_the_size_gate_counts_the_team_rules_only_when_they_are_imported(project
                                  env={**os.environ, "CLAUDE_PROJECT_DIR": str(project)}).stdout
     assert "rules-team.md" not in run()
     (project / "CLAUDE.md").write_text(TEAM_CLAUDE)
-    assert re.search(r"rules-team\.md\s+9\.8 KB, imported", run())
+    assert re.search(r"PASS rules-team\.md\s+9\.8/48 KB, imported", run())
+    assert "rules-team.md is" not in reground(project)
+    (project / ".claude/keel-caps").write_text("RULES_KB=5\n")        # the same cap key as rules.md
+    assert re.search(r"RED\s+rules-team\.md", run())
+    assert "rules-team.md is 9 KB (cap 5 KB" in reground(project)

@@ -30,11 +30,20 @@ before **41,229** tokens · solo **34,851** (−6,378) · team **39,562** (−1,
   a solo project stay in `rules.md` under the same numbers.
 - **§0 bootstrap text** → `docs/bootstrap.md` (needed in the first session only).
 - **§1.4, §9.31–33, §10.37–39** were shortened: prose repeated in `docs/memory-files.md`, and field stories.
-  No rule number was removed. The old wording is kept below, verbatim.
+  §7 and §8 became one-liners: the detail is
+  in `docs/security.md`, `/keel-research` and `research/README.md`. No rule number was removed. The old wording is kept below, verbatim.
 
 A hook cannot load the team rules itself: Claude Code cuts hook output over 10,000 characters to a preview
 ([hooks docs](https://code.claude.com/docs/en/hooks.md)), and that file is larger. So the import line does the
 loading, and the SessionStart hook only checks that a team has it.
+
+### From a field team's review of the shorter `rules.md`
+- Rule 11 asked for an independent review of every delivery, rule 41 only of T2 work. Both now say T2.
+- One removed sentence came back (rule 39: remove a fix in file+suite order). The team had measured it: with the
+  fix removed, the test passed alone and failed in the suite.
+- The most-broken rule there is "push in one batch" (rule 15): six recorded violations. It is now a hook,
+  `push-batch.sh`, at the owner's request.
+- `rules-team.md` now has its own size gate (`RULES_KB`).
 
 ### Live check that the import does what it should (2026-12-22, Claude Code 2.1.351)
 Headless sessions in two copies of the template that differ only in the `@rules-team.md` line. A probe word was
@@ -178,3 +187,37 @@ read as "the import does not work". Run such a probe in an ordinary directory.
 >     Proving a fix by REMOVING it (revert-sensitivity) has a mandatory order: fix → tests green →
 >     **COMMIT** → remove → show the break → restore (on an UNCOMMITTED fix the `git checkout` ending
 >     the probe deletes the fix too); remove in file+suite order — a cached loader hides it otherwise.
+
+### Sections 7 and 8
+
+> ## 7. Supply-chain / dependency security (details: docs/security.md)
+> 20. **Exact version pinning:** all dependencies pinned with `==`; **`>=`, `~=`, `^` are FORBIDDEN**
+>     (supply-chain attack prevention). All dependency files live in `requirements/`: direct deps in
+>     `requirements/base.txt`; full transitive + **hash** lock in `requirements/base.lock`
+>     (`pip-compile --generate-hashes`); dev tooling in `requirements/dev.{txt,lock}`. (For Node: lockfile + `npm ci`.)
+> 21. **Hash-verified install:** `pip install --require-hashes -r requirements/base.lock`.
+> 22. **Container:** multi-stage build + **non-root** (`USER appuser`) + **`.pth` injection scan**
+>     (high-signal pattern). `.dockerignore` prevents `.env`/secrets from leaking into the image.
+> 23. **New dependency:** question its necessity + check for typosquatting/repo health → add with `==` →
+>     refresh the lock → `pip-audit` → rebuild/test.
+> 24. **CI:** a security job runs on every PR/`main` push (pip-audit + hash-verify + `.pth` scan) —
+>     **shaped to the §6 contribution model:** fork PRs receive NO repo secrets, so the gating suite must
+>     pass secret-less (a live-cred/network test SKIPs, never fails); a bootstrap that pruned `.github/`
+>     reverses the prune at team scale-up (ADR addendum, never a silent re-add).
+> 25. **If a dependency-attack is suspected:** follow the **emergency checklist** in docs/security.md.
+> 26. In production, secrets live in Vault/a secret store; network egress is allowlisted. Roadmap: SBOM,
+>     Sigstore, Dependabot/Renovate + manual approval, private package mirror.
+>
+> ## 8. Research (optional, opt-in — ask first)
+> 27. **Ask before researching.** External research (GitHub, articles/papers, LinkedIn, Hugging Face, the
+>     web) runs **only when the user opts in** — offered at bootstrap (§0d) or on request. If declined, skip
+>     it silently. The reusable workflow is the `/keel-research` skill (`.claude/skills/keel-research/`), which
+>     delegates to the `researcher` subagent (`.claude/agents/`).
+> 28. **Layout:** findings live under `research/<platform>/` — one subfolder per source (`github/`,
+>     `articles/`, `linkedin/`, `huggingface/`, `web/`, ...). Each keeps a `findings.md` (distilled, cited
+>     notes) + raw downloads under `research/<platform>/downloads/` (git-ignored — large/copyrighted, not
+>     committed). See `research/README.md`.
+> 29. **Verify, don't trust (per §4).** Web/sub-agent findings are verified before use; every claim in a
+>     `findings.md` carries its **source URL** + a confidence note, and low-signal/paywalled sources are flagged.
+> 30. `research/` is the **evidence trail**, not the final architecture — conclusions that drive a decision
+>     go into an **ADR** or `docs/`.

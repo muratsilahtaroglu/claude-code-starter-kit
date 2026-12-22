@@ -108,9 +108,7 @@ warn_kb "rules.md" "$kb_R"; warn_kb "CLAUDE.md" "$kb_C"
 # does not pay for the team rules. Imported -> counted in the total like the rest.
 team_import=0
 grep -qE '^@(\./)?rules-team\.md[[:space:]]*$' "$DIR/CLAUDE.md" 2>/dev/null && team_import=1
-if [ "$team_import" = 1 ] && [ -f "$DIR/rules-team.md" ]; then
-  total_b=$((total_b + $(wc -c < "$DIR/rules-team.md" 2>/dev/null || echo 0)))
-fi
+[ "$team_import" = 1 ] && warn_kb "rules-team.md" "$kb_R"
 if [ "$total_b" -gt $(( kb_ALL * 1024 )) ]; then
   echo "[keel] always-loaded memory totals $((total_b / 1024)) KB (cap ${kb_ALL} KB, CONTEXT_KB) — paid by EVERY session start and again after every compaction."
 fi
