@@ -107,7 +107,7 @@ warn_kb "rules.md" "$kb_R"; warn_kb "CLAUDE.md" "$kb_C"
 # rules-team.md (§10.40-42 in full) is always-loaded only where CLAUDE.md imports it: a solo project
 # does not pay for the team rules. Imported -> counted in the total like the rest.
 team_import=0
-grep -qE '^@(\./)?rules-team\.md[[:space:]]*$' "$DIR/CLAUDE.md" 2>/dev/null && team_import=1
+grep -qE '(^|[[:space:]])@(\./)?rules-team\.md([[:space:],;)]|$)' "$DIR/CLAUDE.md" 2>/dev/null && team_import=1
 [ "$team_import" = 1 ] && warn_kb "rules-team.md" "$kb_R"
 if [ "$total_b" -gt $(( kb_ALL * 1024 )) ]; then
   echo "[keel] always-loaded memory totals $((total_b / 1024)) KB (cap ${kb_ALL} KB, CONTEXT_KB) — paid by EVERY session start and again after every compaction."

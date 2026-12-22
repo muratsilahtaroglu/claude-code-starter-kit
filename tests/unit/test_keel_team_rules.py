@@ -92,6 +92,14 @@ def test_a_solo_project_and_a_correctly_wired_team_hear_nothing(project, source)
     assert "rules-team.md" not in reground(project, source)          # team, imported
 
 
+def test_an_inline_import_counts_and_a_mention_in_backticks_does_not(project):
+    (project / ".claude/project-owner").write_text("own\n")
+    (project / "CLAUDE.md").write_text("# C\n- team rules: @rules-team.md\n")
+    assert "rules-team.md" not in reground(project)
+    (project / "CLAUDE.md").write_text("# C\n- team rules: `@rules-team.md`\n")
+    assert "READ rules-team.md now" in reground(project)
+
+
 def test_an_import_whose_file_is_missing_is_reported(project):
     (project / ".claude/project-owner").write_text("own\n")
     (project / "CLAUDE.md").write_text(TEAM_CLAUDE)

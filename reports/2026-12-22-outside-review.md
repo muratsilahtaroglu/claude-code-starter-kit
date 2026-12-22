@@ -15,12 +15,12 @@ over `rules.md`. This file keeps the evidence that used to sit inside the rules.
 | File | Before | After, solo | After, team |
 |---|---|---|---|
 | `CLAUDE.md` | 3,833 | 3,942 | 3,942 |
-| `rules.md` | 37,103 | 18,886 | 18,886 |
+| `rules.md` | 37,103 | 18,932 | 18,932 |
 | `rules-team.md` | — | not loaded | 12,302 |
 | `HANDOVER.md` | 3,070 | 3,070 | 3,070 |
 | `LESSONS.md` | 3,580 | 3,580 | 3,580 |
 | `TASKS.md` | 1,367 | 1,367 | 1,367 |
-| **total** | **48,953** | **30,845** | **43,147** |
+| **total** | **48,953** | **30,891** | **43,193** |
 
 Whole context at the first call of a session (system prompt included), same instrument, one run each:
 before **41,207** tokens · solo **34,464** (−6,743) · team **39,155** (−2,052).
@@ -48,9 +48,17 @@ is not a command line" (rule 39), so the patterns were replaced by `shell_read.p
 words like a shell and judges what runs. All reported forms of both kinds are the acceptance set in
 `tests/unit/test_keel_hooks.py`. The old patterns remain only as the fallback when the reader cannot run.
 
-Replayed as text, never run, over 196,873 distinct Bash commands from this machine's past sessions: 0 errors,
-none slower than 0.2 s, 4 blocked, and all 4 really wipe the current folder (`cd x && rm -rf *`), as before.
-Compared with the old patterns, 7 commands are no longer blocked; all 7 only contained such text as data.
+A second check found that the first reader still SEARCHED for closing brackets: an apostrophe in a commit message
+written as `-m "$(cat <<'EOF' …)"` hid the push after it (86 of 208 of this repo's own messages). The reader now
+parses every bracket to its own end, and follows what reaches a shell's stdin.
+
+Replayed as text, never run, over 196,959 distinct Bash commands from this machine's past sessions:
+
+| Question | Result |
+|---|---|
+| Does the reader fail? | 0 times; slowest 0.013 s |
+| What does it block? | 4 commands, and all 4 really wipe the current folder (`cd x && rm -rf *`) |
+| Does anything hide a `git push --force` added as the next line? | 92 commands; bash itself (`bash -n`) calls all 92 broken or unfinished |
 
 ### From a field team's review of the shorter `rules.md`
 - Rule 11 asked for an independent review of every delivery, rule 41 only of T2 work. Both now say T2.

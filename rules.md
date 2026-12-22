@@ -188,7 +188,7 @@
     tuned in **`.claude/keel-caps`** — the AI proposes, the owner approves, never raised silently. Work
     that does not finish in one round, or one class of fix over many surfaces (§10.39), is an **EPIC**
     `E-<name>`: its body lives in an ADR/spec, never in `## Now`; it starts from a MEASUREMENT, not an
-    intent; the board carries only the running sub-item `E-<name>/<n>`, each deliverable on its own. A `TASKS.md` item is ≤400 characters (detail goes
+    intent; the board carries only the running sub-item `E-<name>/<n>`, each deliverable on its own; re-read the body before opening the next one. A `TASKS.md` item is ≤400 characters (detail goes
     to a spec), and **a delivery exists only as its file** — a chat summary is not one.
 41. **Human ownership (AI-assisted ≠ AI-verified)** — full text: `rules-team.md`. Binds solo work too:
     the human part of a `done-when` is performed by the human; evidence names WHO ran WHAT, HOW.

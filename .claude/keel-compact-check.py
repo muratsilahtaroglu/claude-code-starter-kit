@@ -37,7 +37,7 @@ FILES = (("CLAUDE.md", "CLAUDE"), ("rules.md", "RULES"), ("HANDOVER.md", "HANDOV
          ("LESSONS.md", "LESSONS"), ("TASKS.md", "TASKS"))
 
 # The import line that loads the team rules (rules.md §10.40-42); same pattern as session-start-reground.sh.
-TEAM_IMPORT = re.compile(r"^@(?:\./)?rules-team\.md\s*$", re.M)
+TEAM_IMPORT = re.compile(r"(?:^|\s)@(?:\./)?rules-team\.md(?:[\s,;)]|$)")
 
 OUT, RED = [], [0]
 
