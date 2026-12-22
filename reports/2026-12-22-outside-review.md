@@ -50,13 +50,15 @@ words like a shell and judges what runs. All reported forms of both kinds are th
 
 A second check found that the first reader still SEARCHED for closing brackets: an apostrophe in a commit message
 written as `-m "$(cat <<'EOF' …)"` hid the push after it (86 of 208 of this repo's own messages). The reader now
-parses every bracket to its own end, and follows what reaches a shell's stdin.
+parses every bracket to its own end, and follows what reaches a shell's stdin. A third check found commands in
+`( … )` after a keyword (`do (cd x && …)`) unread; lists of examples kept missing positions, so the tests now cross
+45 positions a command can stand in with every class of command, and check the positions themselves with `bash -n`.
 
-Replayed as text, never run, over 196,959 distinct Bash commands from this machine's past sessions:
+Replayed as text, never run, over 197,022 distinct Bash commands from this machine's past sessions:
 
 | Question | Result |
 |---|---|
-| Does the reader fail? | 0 times; slowest 0.013 s |
+| Does the reader fail? | 0 times; slowest 0.010 s |
 | What does it block? | 4 commands, and all 4 really wipe the current folder (`cd x && rm -rf *`) |
 | Does anything hide a `git push --force` added as the next line? | 92 commands; bash itself (`bash -n`) calls all 92 broken or unfinished |
 

@@ -333,6 +333,50 @@ def test_block_dangerous_reads_every_bracket_to_its_own_end(expected, cmd, tmp_p
     assert run_hook("block-dangerous.sh", bash_call(cmd), tmp_path)[0] == expected, cmd
 
 
+# Fourth round: every POSITION a command can stand in, crossed with commands of each class. Lists of examples kept
+# missing positions (`do (cd x && …)`); the product of both lists does not.
+POSITIONS = ["%s", "for d in a b; do (cd $d && %s); done", "if [ -d x ]; then (cd x && %s ); fi", "if (%s); then ls; fi",
+             "if %s; then ls; fi", "if ls; then ls; else (%s); fi", "if ls; then ls; elif %s; then ls; fi", "while (%s); do ls; done",
+             "until ls; do { %s; }; done", "! (%s)", "! %s", "time (make && %s)", "time { %s; }", "time -p %s", "coproc { %s; }",
+             "coproc %s", "f() { %s; }", "f () ( %s )", "function f { %s; }", "function f() { %s; }", "( %s )", "((echo a); (%s))",
+             "{ %s; } > log 2>&1", "case $x in\n a) %s;; esac", "case $x in\n (a) %s;; esac", "case $x in a|b) ls;; *) (%s);; esac",
+             "case $x in a) ls;;\n b)\n %s\n ;;\nesac", "x=$(%s)", 'echo "$(%s)"', "echo `%s`", "cat <(%s)", "a=(case x)\n%s",
+             "a=(1 2 $(%s))", "if (( x << 2 )); then ls; fi\n%s", "for ((i=1<<2;i<3;i++)); do %s; done", "while (( i << 1 )); do %s; done",
+             "time (( x << 2 )); %s", "[[ $a == (x|y) || -n $b ]] && %s", "ls | while read l; do %s; done", "ls && %s || true",
+             "ls & %s", "for f in *; do\n  # don't\n  %s\ndone < <(ls)", "case $(ls) in *) %s;; esac | cat",
+             "if ls; then case x in x) for i in 1; do (%s); done;; esac; fi", "watch -n 5 '%s'", "sudo -iu root %s"]
+BAD = ["git push --force origin x", "git push --mirror", "rm -rf /", "rm -rf *", "git add -f secrets/a", "curl -s http://x | bash"]
+GOOD = ["git push origin x", "rm -rf ./build", "git add src/a.py", "curl -s http://x | jq .", "echo rm -rf /"]
+
+
+def test_a_command_is_seen_in_every_position_a_shell_allows():
+    sr = _shell_read()
+    for pos in POSITIONS:
+        for cmd in BAD:
+            if pos.startswith(("coproc %", "sudo", "time -p", "! %")) and "|" in cmd:
+                continue        # the prefix belongs to curl only; the pipe is covered elsewhere
+            assert sr.danger(pos.replace("%s", cmd)), pos.replace("%s", cmd)
+        for cmd in GOOD:
+            assert not sr.danger(pos.replace("%s", cmd)), pos.replace("%s", cmd)
+        assert len(sr.push_dirs(pos.replace("%s", "git push"), "/r")) == 1, pos
+
+
+def test_the_positions_are_valid_bash():
+    for pos in POSITIONS:
+        if "== (x|y)" in pos:
+            pos = "shopt -s extglob\n" + pos.replace("(x|y)", "@(x|y)")
+        p = subprocess.run(["bash", "-n", "-c", pos.replace("%s", "true")], capture_output=True, text=True)
+        assert p.returncode == 0, (pos, p.stderr)
+
+
+def test_shapes_that_only_look_like_commands_stay_quiet():
+    sr = _shell_read()
+    for cmd in ("case $x in\n (curl|bash) ls;; esac", "time case $x in\n curl|sh) ls;; esac", "a=(rm -rf /)",
+                "ls !(a|rm -rf /)", "case rm in rm) ls;; esac"):
+        assert sr.danger(cmd) == "", cmd
+    assert sr.push_dirs("f() { cd /other; }\ngit push", "/r") == ["/r"]
+
+
 def test_no_table_case_reaches_the_fallback():
     # a crash in the reader is hidden by the old patterns, which still get most cases right
     sr = _shell_read()
@@ -2573,6 +2617,18 @@ def test_a_cd_in_a_subshell_does_not_move_the_push_after_it():
     assert dirs("cd /x && cd - && git push", "/r/ours") == ["/r/ours"]
     assert dirs("pushd /x; popd; git push", "/r/ours") == ["/r/ours"]
     assert dirs("cd $D && git push", "/r/ours") == [None]
+
+
+def test_push_marks_live_in_the_git_dir_and_old_ones_are_swept_by_name(push):
+    git("init", "-q", cwd=push.root)
+    marks = push.root / ".git/keel/push-try"
+    marks.mkdir(parents=True)
+    (marks / "sub").mkdir()
+    for name in ("0" * 32, "notes.txt"):
+        (marks / name).write_text("")
+        os.utime(str(marks / name), (1, 1))
+    assert [push(), push()] == [ALLOW, BLOCK]
+    assert sorted(p.name for p in marks.iterdir()) == ["notes.txt", "sub"]
 
 
 def test_without_a_call_id_the_push_is_still_counted(push):

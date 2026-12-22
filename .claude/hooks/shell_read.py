@@ -41,7 +41,11 @@ _SPECIAL = re.compile(r"[$*~\[?]")
 _GLOB = re.compile(r"[*~\[?]")
 _ASSIGN = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
 _REDIRECT = re.compile(r"&>>?|<<<|<<-?|<&|<>|<|>>|>&|>\||>")
-_RESERVED = {"if", "then", "else", "elif", "do", "while", "until", "!", "fi", "done", "esac", "}", "function"}
+# After one of these a NEW command starts (`do (cd x && …)`, `then {`, `time ((…))`), so they are dropped on sight.
+_OPENERS = {"if", "then", "else", "elif", "do", "while", "until", "!", "time", "coproc"}
+_CLOSERS = {"fi", "done", "}"}      # what follows is a redirection or a pipe
+_ESAC = re.compile(r"esac(?![^\s;&|()<>])")
+_FUNCTION = re.compile(r"[ \t]+[^\s;&|()<>]+(?:[ \t]*\(\s*\))?")
 
 
 class TooDeep(ValueError):
@@ -207,12 +211,69 @@ class Parser(object):
             cmd.body("\n".join(body))
         return min(i, self.n)
 
+    def flat(self, i, nest):
+        """Inside brackets that hold WORDS, not commands (an array, a pattern): from after `(` to after its `)`.
+        -> (its substitutions, index)."""
+        if nest > MAX_NEST:
+            raise TooDeep()
+        subs = []
+        while i < self.n:
+            c = self.s[i]
+            if c == ")":
+                return subs, i + 1
+            if c == "(":
+                more, i = self.flat(i + 1, nest + 1)
+                subs.extend(more)
+            elif c == "#" and self.s[i - 1].isspace():
+                j = self.s.find("\n", i)
+                i = self.n if j < 0 else j
+            else:
+                w, j = self.word(i, nest)
+                subs.extend(w.subs)
+                i = max(j, i + 1)
+        return subs, i
+
+    def blank(self, i):
+        """The next index that is not whitespace or a comment."""
+        while i < self.n and (self.s[i].isspace() or self.s[i] == "#" or self.s.startswith("\\\n", i)):
+            if self.s[i] == "#":
+                j = self.s.find("\n", i)
+                i = self.n if j < 0 else j
+            else:
+                i += 2 if self.s[i] == "\\" else 1
+        return i
+
+    def case(self, i, nest):
+        """After the word `case`: the commands of every branch -> ([Cmd], index after `esac`)."""
+        out, first = [], True
+        while i < self.n:                            # the subject, up to `in`
+            i = self.blank(i)
+            w, j = self.word(i, nest)
+            if w.subs:
+                out.append(Cmd(False))
+                out[-1].subs.extend(w.subs)
+            i = max(j, i + 1)
+            if w.pat == "in" and not first:
+                break
+            first = False
+        while True:
+            i = self.blank(i)
+            if i >= self.n:
+                return out, self.n
+            m = _ESAC.match(self.s, i)
+            if m:
+                return out, m.end()
+            i = self.flat(i + 1 if self.s[i] == "(" else i, nest + 1)[1]
+            body, i = self.script(i, "case", nest + 1)
+            out.extend(body)
+
     def script(self, i, stop, nest):
-        """Commands from i up to `stop` (")", "}" or "" for the end) -> ([Cmd], index after it)."""
+        """Commands from i up to `stop` (")", "}", "case" = `;;` or `esac`, "" = the end) -> ([Cmd], index
+        after it; `esac` itself is left for case())."""
         if nest > MAX_NEST:
             raise TooDeep()
         s, n, out = self.s, self.n, []
-        sep, cur, expect, cases = ";", None, None, 0
+        sep, cur, expect, body = ";", None, None, False      # body: the next group is a function's
 
         def end(op):
             nonlocal cur, sep, expect
@@ -237,44 +298,39 @@ class Parser(object):
                 j = s.find("\n", i)
                 i = n if j < 0 else j
             elif c == ")":
-                if cases:                            # `curl|sh)`: a pattern, not commands
-                    if cur is not None and cur.piped:
-                        while out and out[-1].piped:
-                            out.pop()
-                        del out[-1:]
-                    cur = None
-                    end(";")
-                    i += 1
-                    continue
                 end(";")
                 if stop == ")":
                     return out, i + 1
                 if stop:
-                    return out, i                    # an unclosed `{` inside `( … )`
+                    return out, i                    # an unclosed `{` or `case` inside `( … )`
                 i += 1
             elif c == "(":
+                j = self.arithmetic(i) if s.startswith("((", i) else None
                 if cur is None:
-                    j = self.arithmetic(i) if s.startswith("((", i) else None
                     cur = Cmd(sep == "|")
                     if j:
                         i, cur.group = j, []
                     else:
                         cur.group, i = self.script(i + 1, ")", nest + 1)
-                        cur.subshell = True
-                elif cur.words and _ASSIGN.match(cur.words[-1].text) and s[i - 1] == "=":
-                    cmds, i = self.script(i + 1, ")", nest + 1)      # an array: words, not commands
-                    cur.subs.extend(x for k in cmds for x in k.subs)
-                elif re.compile(r"\(\s*\)").match(s, i):   # `name ()`: the body that follows is read as code
-                    cur, sep, i = None, ";", s.index(")", i) + 1
-                else:                                # an extglob `!(a|b)` or a `[[ … ]]` pattern: not commands
-                    i = self.script(i + 1, ")", nest + 1)[1]
+                        cur.subshell, body = True, False
+                elif j and len(cur.words) == 1 and cur.words[0].pat == "for":
+                    i = j                            # `for ((i=1<<2; …))`
+                elif re.compile(r"\(\s*\)").match(s, i) and len(cur.words) == 1:
+                    cur, sep, body, i = None, ";", True, s.index(")", i) + 1        # `name ()`
+                else:                                # an array, an extglob or a `[[ … ]]` pattern
+                    subs, i = self.flat(i + 1, nest + 1)
+                    cur.subs.extend(subs)
             elif c == ";" or (c in "&|" and not s.startswith("&>", i)):
                 two = s[i:i + 2]
                 end("|" if two == "|&" or (c == "|" and two != "||") else "&&" if two in ("&&", "||") else ";")
-                i += 2 if two in ("&&", "||", "|&", ";;", ";&") else 1
+                i += 3 if s.startswith(";;&", i) else 2 if two in ("&&", "||", "|&", ";;", ";&") else 1
+                if stop == "case" and two in (";;", ";&"):
+                    return out, i
             else:
-                if cur is None:
+                fresh = cur is None                  # is a command word expected here?
+                if fresh:
                     cur = Cmd(sep == "|")
+                start = i
                 if s.startswith(("<(", ">("), i):
                     cmds, j = self.script(i + 2, ")", nest + 1)
                     w, i = Word(s[i:j], LIT, [cmds]), j
@@ -286,6 +342,29 @@ class Parser(object):
                     w, i = self.word(i, nest)
                     if w.text.isdigit() and s[i:i + 1] in ("<", ">") and s[i:i + 2] not in ("<(", ">("):
                         continue                     # `2>`: a file descriptor, not an argument
+                    if fresh and w.pat == s[start:i]:                # unquoted: may be a keyword
+                        if w.pat in _OPENERS:
+                            cur = None
+                            if w.pat == "time":
+                                m = re.compile(r"[ \t]+-p(?=\s)").match(s, i)
+                                i = m.end() if m else i
+                            continue
+                        if w.pat == "function" and _FUNCTION.match(s, i):
+                            cur, body, i = None, True, _FUNCTION.match(s, i).end()
+                            continue
+                        if w.pat == "{":
+                            cur.group, i = self.script(i, "}", nest + 1)
+                            cur.subshell, body = body, False
+                            continue
+                        if w.pat == "case":
+                            cur.group, i = self.case(i, nest + 1)
+                            continue
+                        if w.pat == "}" and stop == "}":
+                            cur = None
+                            return out, i
+                        if w.pat == "esac" and stop == "case":
+                            cur = None
+                            return out, start
                 cur.subs.extend(w.subs)
                 if expect in ("<<", "<<-"):
                     self.pending.append((cur, w.text, expect == "<<-"))
@@ -294,16 +373,6 @@ class Parser(object):
                 elif expect == "<":
                     cur.infile = w
                 elif expect is None and cur.group is None:
-                    first = all(x.pat in _RESERVED for x in cur.words)
-                    if first and w.pat == "}" and stop == "}":
-                        cur = None
-                        return out, i
-                    if first and w.pat == "{":
-                        cur.words = []
-                        cur.group, i = self.script(i, "}", nest + 1)
-                        continue
-                    if first and w.pat in ("case", "esac"):
-                        cases = max(0, cases + (1 if w.pat == "case" else -1))
                     cur.words.append(w)
                 expect = None
         for cmd, _, _ in self.pending:               # the text ended before the body: it is empty
@@ -363,7 +432,7 @@ def unwrap(words):
     i, env, xargs = 0, [], False
     while i < len(words):
         t, name = words[i].text, _name(words[i])
-        if words[i].pat in _RESERVED:
+        if words[i].pat in _CLOSERS or words[i].pat in _OPENERS:
             i += 1
         elif _ASSIGN.match(t):
             env.append(t)
@@ -379,6 +448,8 @@ def unwrap(words):
             if name == "sudo" and any(w.text in ("--login", "--shell") or re.match(r"-[A-Zbknsi]*[is]", w.text)
                                       for w in words[start:i]):
                 rest = words[i:]                     # a login shell: runs its arguments, or its stdin
+                if len(rest) > 1:
+                    continue
                 return [Word("sh")] + ([Word("-c"), _joined(rest)] if rest else []), env, xargs
             while name == "env" and i < len(words) and _ASSIGN.match(words[i].text):
                 env.append(words[i].text)
@@ -506,7 +577,7 @@ class Walk(object):
         args = [w for w in argv[1:] if w.text[:1] != "-"]
         subs = any(_fetches(x) for w in args for x in w.subs)
         if name in ("echo", "printf"):
-            return Stdin([_joined(args).text], subs)
+            return Stdin([_joined(args).text] + ([w.text for w in args] if name == "printf" else []), subs)
         if name in ("cat", "tee"):
             return Stdin(feed.texts if name == "tee" or not args else (), feed.fetched or subs)
         return Stdin((), feed.fetched or name in FETCH)
@@ -528,8 +599,9 @@ class Walk(object):
                 code, run.fetched_program = stdin.texts, stdin.fetched
             elif file_ is not None:
                 run.fetched_program = _is_fetched_text(file_)
-        elif name in ("eval", "trap"):
-            word = _joined(argv[1:] if name == "eval" else argv[1:2])
+        elif name in ("eval", "trap", "watch"):
+            k = _skip_options(argv, 1, "n", {"interval"}) if name == "watch" else 1
+            word = _joined(argv[1:2] if name == "trap" else argv[k:])
             code, run.fetched_program = [word.text], _is_fetched_text(word)
         elif name in (".", "source") and len(argv) > 1:
             reads = argv[1].text in STDIN_FILES
@@ -561,6 +633,8 @@ class Walk(object):
                     k = j
                 k += 1
         for text in code:
+            if text.startswith(("$(", "`")) and run.fetched_program:
+                continue                             # already judged; its inside was read as a substitution
             walk = self.commands if name == "eval" else self.apart
             for r in walk(parse(text), feed, depth - 1, away):
                 yield r
