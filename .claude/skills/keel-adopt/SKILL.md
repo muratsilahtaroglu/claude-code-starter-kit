@@ -51,6 +51,10 @@ un-ignoring them (the kit's `.gitignore` lists the few files under `.claude/` th
 - Freeze **currently-installed** versions into `==` in `requirements/base.txt`; `pip-compile --generate-hashes`.
 - `pip-audit`; fix criticals first. **Don't break a working build** chasing the ideal — stage it over phases.
 
+- **CI:** the kit's `kit-tests` job installs pytest and pytest-xdist from `requirements/dev.lock`. rsync kept the
+  project's own lock if it had one: add the two pins (the kit's `dev.txt` has them) and refresh the lock, or
+  leave that job out of `ci.yml`. Otherwise the first CI run is red.
+
 ## 5. Approve → commit
 Present the plan as three columns — **add · merge · defer** — with reasons. On approval, apply, then propose
 an approved commit (rules.md §6). Update `HANDOVER.md` before ending the session (rules.md §1.4).

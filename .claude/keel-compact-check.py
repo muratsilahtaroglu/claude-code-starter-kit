@@ -180,7 +180,7 @@ def handover_section(caps, today):
     dirty = git("status", "--porcelain", "--", name)
     ct = git("log", "-1", "--format=%ct", "--", name)
     if name != "HANDOVER.md":       # git cannot see an ignored file: its mtime stands in for the commit time
-        info("session record", "%s (git-ignored; replaces HANDOVER.md here)" % name)
+        info("session record", "%s (replaces HANDOVER.md here)" % name)
         lines, cap = len(text.splitlines()), caps.get("HANDOVER", LINE_DEFAULTS["HANDOVER"])
         kb, kb_cap = len(text.encode("utf-8")) / 1024, kb_default(caps, "HANDOVER")
         gate("record size", lines <= cap and kb <= kb_cap, "%d/%d lines · %.1f/%d KB" % (lines, cap, kb, kb_cap))

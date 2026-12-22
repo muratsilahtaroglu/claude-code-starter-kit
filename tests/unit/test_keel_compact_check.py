@@ -93,7 +93,7 @@ def test_a_local_handover_is_the_record_where_it_exists(project):
     f = project / "HANDOVER.local.md"
     f.write_text("# local\n\n### %s 10:00 — ok\n- (a) done\n" % TODAY)
     rc, out = run_local(project)
-    assert rc == 0 and "HANDOVER.local.md (git-ignored" in out, out
+    assert rc == 0 and "HANDOVER.local.md (replaces HANDOVER.md" in out, out
     old = datetime.datetime.now().timestamp() - 3600
     os.utime(f, (old, old))
     rc, out = run_local(project)

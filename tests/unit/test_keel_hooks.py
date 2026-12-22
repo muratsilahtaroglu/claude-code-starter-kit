@@ -2093,6 +2093,7 @@ def test_the_session_start_checks_look_at_the_local_handover(tmp_path):
     later = time.time() + 5
     os.utime(str(f), (later, later))
     assert "last changed" not in start("sid-lead")
+    assert "NOT git-ignored" not in start("sid-bob"), "a worker is not sent to edit .gitignore"
     out = start("sid-bob")                                        # a worker never writes a handover (§10.42)
     assert "NOT git-ignored" not in out and "write session blocks there" not in out
 

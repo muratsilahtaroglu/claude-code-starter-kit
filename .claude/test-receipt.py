@@ -198,7 +198,7 @@ def _salt(root):
     usable, a per-process key: run-internal comparisons hold, nothing matches across runs → RUN.
     The check and the rename happen under one lock: without it a racer whose check was already done
     moved the FRESH salt aside (seen once in ~25 loaded runs, 2026-12-22). Without the lock (Windows,
-    a filesystem that cannot lock) that window stays — the cost is one spurious RUN, never a false REUSE (tokens under different
+    a filesystem that cannot lock, a holder stuck for SALT_LOCK_S) that window stays — the cost is one spurious RUN, never a false REUSE (tokens under different
     keys never match)."""
     d = os.path.dirname(store_dir(root))
     p = os.path.join(d, "secret-salt")

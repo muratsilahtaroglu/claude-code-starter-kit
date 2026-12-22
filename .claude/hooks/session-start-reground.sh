@@ -41,14 +41,14 @@ esac
 hand="HANDOVER.md"
 if [ -f "$DIR/HANDOVER.local.md" ]; then
   hand="HANDOVER.local.md"
-  git -C "$DIR" check-ignore -q HANDOVER.local.md 2>/dev/null   # 1 = not ignored · 128 = not a repo
-  [ $? -eq 1 ] && echo "[keel] HANDOVER.local.md is NOT git-ignored here: add it to .gitignore, or a commit may publish it."
   hand_ag=""
   [ -n "$bl_sid" ] && [ -f "$DIR/.claude/agent-team-sessions" ] \
     && hand_ag="$(grep -m1 "^${bl_sid} " "$DIR/.claude/agent-team-sessions" 2>/dev/null | awk '{print $2}')"
   # A worker writes its own board, never the handover (rules §10.42).
   if [ -z "$hand_ag" ] || ! grep -q '^Role: worker' "$DIR/.claude/agents/team-${hand_ag}.md" 2>/dev/null; then
     echo "[keel] This repo's session record is HANDOVER.local.md (NOT auto-loaded) — READ its top block now; write session blocks there, never in HANDOVER.md."
+    git -C "$DIR" check-ignore -q HANDOVER.local.md 2>/dev/null   # 1 = not ignored (or tracked) · 128 = not a repo
+    [ $? -eq 1 ] && echo "[keel] HANDOVER.local.md is NOT git-ignored here: add it to .gitignore, or a commit may publish it. Already tracked? Also 'git rm --cached HANDOVER.local.md'."
   fi
 fi
 
@@ -108,19 +108,19 @@ warn_cap "TASKS.md" "$cap_T"
 # Names the longest line too: in the field case one line WAS the overflow, and "split that line"
 # is a different remedy from "rotate a block".
 total_b=0
-warn_kb() { # $1=file $2=max_kb
+warn_kb() { # $1=file $2=max_kb $3=who pays for it
   [ -f "$DIR/$1" ] || return 0
   b=$(wc -c < "$DIR/$1" 2>/dev/null || echo 0); b=${b:-0}
   total_b=$((total_b + b))
   if [ "$b" -gt $(( $2 * 1024 )) ]; then
     longest=$(awk '{ if (length($0) > m) { m = length($0); n = NR } } END { printf "line %d, %d chars", n, m }' "$DIR/$1" 2>/dev/null)
-    echo "[keel] $1 is $((b / 1024)) KB (cap ${2} KB, .claude/keel-caps) — longest: ${longest}. Every session loads it IN FULL: split long lines into one fact each (narrative → a report) or /keel-distill."
+    echo "[keel] $1 is $((b / 1024)) KB (cap ${2} KB, .claude/keel-caps) — longest: ${longest}. ${3:-Every session loads it IN FULL}: split long lines into one fact each (narrative → a report) or /keel-distill."
   fi
 }
 warn_kb "HANDOVER.md" "$kb_H"; warn_kb "LESSONS.md" "$kb_L"; warn_kb "TASKS.md" "$kb_T"
 warn_kb "rules.md" "$kb_R"; warn_kb "CLAUDE.md" "$kb_C"
 # The local record has the same cap, but it is read on demand: not part of the always-loaded total.
-if [ "$hand" != "HANDOVER.md" ]; then keep_b=$total_b; warn_kb "$hand" "$kb_H"; total_b=$keep_b; fi
+if [ "$hand" != "HANDOVER.md" ]; then keep_b=$total_b; warn_kb "$hand" "$kb_H" "Every session reads it"; total_b=$keep_b; fi
 # rules-team.md (§10.40-42 in full) is always-loaded only where CLAUDE.md imports it: a solo project
 # does not pay for the team rules. Imported -> counted in the total like the rest.
 team_import=0
