@@ -7,8 +7,9 @@
 # Fail-open trade-off (documented): if python3 is missing or stdin isn't JSON, we allow with a stderr
 # note rather than blocking every Bash call — this hook is belt-and-suspenders on top of rules.md, and
 # a broken guard must not brick the session. The gitleaks pre-commit hook + CI are the backstops.
-# Line 1 = 1 when the call is a FOREGROUND wait loop (rule 5, parsed by bash_input.py), the rest =
-# the command. Rules 1-4 depend ONLY on the json parse: a missing/broken helper, or one that
+# Line 1 = 1 when the call is a FOREGROUND wait loop (rule 5, parsed by bash_input.py), line 2 = the
+# @agent tag, the rest = the command FOLLOWED BY every script it hands a shell (`bash -c '…'`, also
+# from bash_input.py), so rules 1-4 judge `bash -c 'rm -rf /'` like `rm -rf /`. Rules 1-4 depend ONLY on the json parse: a missing/broken helper, or one that
 # overruns 2 s, answers rule 5 "no" — it never switches the other rules off.
 parsed="$(python3 -c 'import sys, json
 d = json.load(sys.stdin)
@@ -30,6 +31,7 @@ except Exception:
 ag = ag.encode("ascii", "replace").decode()  # telemetry must never crash the parse (fail-open)
 c = t.get("command", "") or ""
 w = "0"
+x = []
 import signal
 armed = hasattr(signal, "SIGALRM")  # absent on Windows: the parse is linear, run it unarmed
 try:
@@ -39,12 +41,18 @@ try:
     sys.path.insert(0, sys.argv[1])
     import bash_input
     w = "1" if bash_input.wait_loop(c, bool(t.get("run_in_background"))) else "0"
+    try:  # bash -c / sh -c bodies, judged by rules 1-4 too; a failure here never resets rule 5
+        x = bash_input.shell_scripts(c)
+    except Exception:
+        x = []
 except BaseException:
     w = "0"
 finally:
     if armed:
         signal.alarm(0)
-print(w); print(ag); print(c)' "$(dirname "$0")" 2>/dev/null)" \
+print(w); print(ag); print(c)
+for s in x:
+    print(s)' "$(dirname "$0")" 2>/dev/null)" \
   || echo "block-dangerous.sh: could not parse hook input — allowing (check python3)" >&2
 # Line 1 = wait-loop flag, line 2 = the session's @agent (telemetry tag), the rest = the command.
 waitloop="${parsed%%$'\n'*}"
@@ -91,6 +99,10 @@ while IFS= read -r seg; do
   seg="$(printf '%s' "$seg" | sed -E 's/^[[:space:]]*//; s/^(sudo|command|time|nohup|xargs)([[:space:]]+-[^[:space:]]+)*[[:space:]]+//')"
   printf '%s' "$seg" | grep -Eq '^rm([[:space:]]|$)' || continue
   args="$(printf '%s' "$seg" | sed -E 's/^rm//')"
+  # Quoting does not change what $HOME, ${HOME}, / or . point at ("$HOME" IS the home dir), so the
+  # double-quoted forms are unwrapped before matching. Single quotes and a quoted ~ or * stay
+  # LITERAL names (rm -rf '$HOME' removes a file called $HOME), so those are left alone.
+  args="$(printf '%s' "$args" | sed -E 's/\$\{HOME\}/$HOME/g; s/"(\$HOME|\/|\.)(\/*)"/\1\2/g')"
   printf '%s' "$args" | grep -Eq "$rm_flag" || continue
   if printf '%s' "$args" | grep -Eq "$rm_target"; then
     block "recursive delete of root/home/cwd (or a whole-cwd glob)"
@@ -107,6 +119,11 @@ EOF
 push_force='(--force([[:space:]]|=|$)|[[:space:]]-f([[:space:]]|$)|[[:space:]]\+[A-Za-z0-9_/.:^~-]+([[:space:]]|$))'
 while IFS= read -r seg; do
   printf '%s' "$seg" | grep -Eq 'git[[:space:]]+push' || continue
+  # --mirror overwrites AND deletes every remote ref to match the local repo: a force push of all of
+  # them at once, which no --force-with-lease softens.
+  if printf '%s' "$seg" | grep -Eq '[[:space:]]--mirror([[:space:]]|=|$)'; then
+    block "git push --mirror — it force-overwrites and deletes remote refs (rules.md §6)"
+  fi
   printf '%s' "$seg" | grep -Eq "$push_force" || continue
   printf '%s' "$seg" | grep -q 'force-with-lease' && continue
   block "git push --force — use --force-with-lease and get approval (rules.md §6)"
@@ -127,11 +144,24 @@ if printf '%s' "$cmd" | grep -Eq 'git[[:space:]]+add'; then
      | grep -Eq '(^|[[:space:]"'\''=/])\.env(\.[A-Za-z0-9_-]+)?([[:space:]"'\''*]|$)'; then
     block "staging a .env file — secrets must never be committed (rules.md §5)"
   fi
+  # The rest of the settings.json Read-deny set: the root secrets/ folder and key files. .gitignore
+  # already lists them, so only `git add -f` can stage one; it is blocked here, not after the commit.
+  if printf '%s\n' "$cmd" | tr '|;&' '\n\n\n' | grep -E 'git[[:space:]]+add' \
+     | grep -Eq '(^|[[:space:]"'\''=])(\./)?secrets(/|[[:space:]"'\'']|$)|[^[:space:]"'\'']\.(pem|key|p12)([[:space:]"'\'']|$)'; then
+    block "staging a secrets/ path or a key file (.pem/.key/.p12) — secrets must never be committed (rules.md §5)"
+  fi
 fi
 
-# 4) Piping remote content straight into a shell.
-if printf '%s' "$cmd" | grep -Eq '(curl|wget)[^|]*\|[[:space:]]*(sudo[[:space:]]+)?(ba)?sh([[:space:]]|$)'; then
+# 4) Piping remote content straight into a shell — or into a script interpreter that reads its
+#    PROGRAM from stdin (`| python3`, `| python3 -`, `| perl -w`). An interpreter handed its program
+#    another way reads the pipe as DATA and stays allowed: `| python3 -m json.tool`,
+#    `| python3 -c '…'`, `| node script.js`. Flag letters c/e/m mark that; a flag that takes a value
+#    (`python3 -W ignore`) reads as a script name — a known, stated miss.
+if printf '%s' "$cmd" | grep -Eq '(curl|wget)[^|]*\|[[:space:]]*(sudo[[:space:]]+)?(ba|z|da|k)?sh([[:space:]]|$)'; then
   block "piping remote content into a shell (supply-chain risk, docs/security.md)"
+fi
+if printf '%s' "$cmd" | grep -Eq '(curl|wget)[^|]*\|[[:space:]]*(sudo[[:space:]]+)?(python[0-9.]*|perl|ruby|node|php)([[:space:]]+-[A-Zabdf-ln-z0-9]+)*([[:space:]]+-([[:space:]]+[^|;&]*)?)?[[:space:]]*($|[;&|)])'; then
+  block "piping remote content into an interpreter (supply-chain risk, docs/security.md)"
 fi
 
 # 5) A FOREGROUND wait loop — `until <cond>; do sleep 20; done`, `timeout 500 bash -c "while …;

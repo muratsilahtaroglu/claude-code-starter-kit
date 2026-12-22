@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""bash_input.py — rule 5 of block-dangerous.sh: is a Bash call a FOREGROUND WAIT LOOP?
+"""bash_input.py — reads a Bash call for block-dangerous.sh: is it a FOREGROUND WAIT LOOP (rule 5), and
+which scripts does it hand a shell (`shell_scripts`, so rules 1-4 judge `bash -c` bodies too)?
 
 Imported by the hook's inline parse ONLY for rule 5: the command itself (rules 1-4) never depends
 on this file — if it is missing, raises, or overruns its time budget, rule 5 answers "no" and
@@ -97,6 +98,40 @@ def _loops(code):
         if i < len(dos) and i in pair:
             done = pair[i]
             yield code[m.end():done.start()], code[done.end():]
+
+
+# What may stand before a shell word that still leaves it in COMMAND position: wrappers (and their
+# flags), VAR=value assignments, `timeout <n>`. Anything else (`echo bash -c …`) makes it an argument.
+_LEAD = re.compile(r"(?:(?:sudo|nohup|time|command|exec|env|xargs)(?:[ \t]+-\S+)*[ \t]+"
+                   r"|[A-Za-z_]\w*=\S*[ \t]+|timeout(?:[ \t]+-\S+)*[ \t]+\S+[ \t]+)*")
+
+
+def shell_scripts(command, depth=2):
+    """-> the scripts this command hands a shell: `bash -c '…'` / `sh -lc "…"` in COMMAND position,
+    and a heredoc fed to a shell (`bash <<EOF`). Rules 1-4 of block-dangerous.sh re-check each one,
+    so `bash -c 'rm -rf /'` is judged like `rm -rf /`. A `-c` that sits INSIDE quoted text (a commit
+    message, `echo "… bash -c …"`) or after a non-wrapper word is data, never returned. Nested
+    `-c` scripts are followed `depth` levels deep. Linear regexes; over MAX_CHARS nothing is scanned."""
+    if not isinstance(command, str) or not command or len(command) > MAX_CHARS:
+        return []
+    heredocs = []
+    flat = _strip_heredocs(command, heredocs)
+    out = [body for body, _ in heredocs]
+    quoted = [(q.start(), q.end()) for q in _QUOTED.finditer(flat)]
+    starts = [q[0] for q in quoted]
+    for m in _DASH_C.finditer(flat):
+        word = m.start() + (1 if flat[m.start()] in " \t\n;&|(" else 0)
+        i = bisect.bisect_right(starts, word) - 1
+        if i >= 0 and quoted[i][0] < word < quoted[i][1]:
+            continue  # the whole `bash -c …` is text inside a quoted string
+        seg_start = max(flat.rfind(ch, 0, word) for ch in ";&|(\n") + 1
+        if _LEAD.fullmatch(flat[seg_start:word].lstrip()) is None:
+            continue  # `echo bash -c …`: an argument, not a command
+        body = m.group("sq") if m.group("sq") is not None else re.sub(r"\\(.)", r"\1", m.group("dq"))
+        out.append(body)
+        if depth > 0:
+            out.extend(shell_scripts(body, depth - 1))
+    return out
 
 
 def wait_loop(command, background=False):
