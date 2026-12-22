@@ -24,7 +24,8 @@
 #     truncated it while the first moved it, and the whole log was gone (2026-12-22: 24 of 60 rounds with
 #     4 parallel starts). Now one start trims, the others skip, and lines that land in the old file
 #     within 0.2 s of the swap are carried over (after newer ones). Limits: a hook stalled longer than
-#     that loses its line; without flock (Windows) two trims can overlap and lose or repeat a few lines.
+#     that loses its line. On Windows nothing is carried over, and without flock two trims can overlap:
+#     a few lines may be lost or repeated there.
 set -u
 DIR="${CLAUDE_PROJECT_DIR:-}"
 [ -n "$DIR" ] || exit 0
@@ -54,9 +55,13 @@ except ImportError:
     pass                                        # no flock on this platform: the temp name is still our own
 except OSError:
     sys.exit(0)                                 # another start is trimming
-for p in glob.glob(glob.escape(log) + ".tmp*"):  # left by a trim that was killed
-    if time.time() - os.path.getmtime(p) > 3600:
-        os.unlink(p)
+base = glob.escape(log)
+for p in glob.glob(base + ".tmp") + glob.glob(base + ".tmp.[0-9]*"):    # left by a trim that was killed
+    try:
+        if time.time() - os.lstat(p).st_mtime > 3600:
+            os.unlink(p)
+    except OSError:
+        pass                                    # never a reason not to trim
 old = open(log, "rb")
 lines = old.read().split(b"\n")
 if len(lines) <= 1201:

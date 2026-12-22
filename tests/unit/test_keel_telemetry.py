@@ -323,7 +323,11 @@ def test_the_trim_keeps_the_last_thousand_lines(project, size, left):
     dead = project / ".claude" / "ritual-log.tmp.1"          # a killed trim's leftover
     dead.write_text("x")
     os.utime(dead, (1, 1))
+    odd = project / ".claude" / "ritual-log.tmp.2"           # cannot be unlinked: must not stop the trim
+    odd.mkdir()
+    os.utime(odd, (1, 1))
     _start_together(project, 1)
+    odd.rmdir()
     lines = log_lines(project)
     assert lines[:-1] == _old(size).splitlines()[-left:]
     assert log.stat().st_mode & 0o777 == 0o640
