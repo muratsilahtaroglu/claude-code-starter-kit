@@ -16,7 +16,8 @@
 
 ## 1. Documentation discipline
 3. **At the end of every task/phase**, the relevant `.md` files are updated (CLAUDE.md, docs/user_manual.md,
-   docs/architecture.md, ADRs) — **but USER approval is required before committing/updating.**
+   docs/architecture.md, ADRs) — **but USER approval is required before committing/updating.** Not the memory
+   files (HANDOVER · LESSONS · TASKS · boards): §9 has them written at once, and only their commit waits.
 4. **`HANDOVER.md` is updated at the end of each WORK BLOCK and BEFORE every compact/session end**
    (`/keel-handover`; `/keel-compact` bundles it for a manual compact): one dated **session block**, newest
    first — (a) completed, (b) tried-and-failed with the reason, (c) latest updates, (d) next steps — in
@@ -65,7 +66,7 @@
     **Self-check before you deliver (T2 work, §10.41):** never mark it `delivered` straight from your own
     keyboard — an INDEPENDENT sub-agent reviews the diff first (changed files + what the `done-when`
     CLAIMS; a measurement gets its probe re-run), findings fixed and re-reviewed until clean. T0/T1 need
-    the done-when run once, not this. On a team the orchestrator gates ALL its OWN changes this way before
+    the done-when run once, not this. On a team the orchestrator gates its OWN T2 changes this way before
     committing; where policy denies a worker sub-agents, a routed review session replaces it. Verify each
     finding, record why one was rejected; you still never pick your own official reviewer.
 
@@ -77,7 +78,9 @@
     NOT covered — what is, what isn't, and the sandbox option: `docs/security.md`.)
 13. Input validation, ORM (SQL injection protection), and external service calls follow the project's
     ADR decisions. Needs MCP? → project-level **root `.mcp.json`** (git-tracked, reviewed like config — see docs/steering.md).
-14. Minimize personal data / PII collection; comply with applicable regulation (e.g. GDPR/local law).
+14. Minimize personal data / PII collection; comply with applicable regulation (e.g. GDPR/local law). The
+    text or id of a sensitive record never enters a memory file, report or commit message: git keeps them
+    for good. Point to a git-ignored file instead.
 
 ## 6. Version control (host-agnostic: GitHub / GitLab / Gitea / none)
 15. **Commit at every meaningful unit of work; PUSH in a batch at a boundary** (phase end, or session end /
@@ -97,7 +100,8 @@
     another writer may be active (a co-agent §10.42, a teammate, an open editor) — stage EXPLICIT
     paths after reading each modified file's diff; "this `M` must be mine" is an unverified
     attribution (§10.37) and sweeping someone's in-flight work into your commit mislabels both
-    (field: twice in one day). A shared file may also hold a STALE buffer in someone's editor that
+    (field: twice in one day). Then commit by PATH (`git commit -- <files>`; a NEW file needs its own
+    `git add` first): a bare `git commit` takes whatever another session staged. A shared file may also hold a STALE buffer in someone's editor that
     silently overwrites the repo copy on their next save — re-check `git status` mid-round;
     `git checkout HEAD -- <file>` and re-apply when in doubt.
 19. Handover + docs updates go out in the same push round as the code.
@@ -128,8 +132,8 @@
     approval (or at once, where the owner has waived the question) append one atomic, dated, tagged line (`[rule] [test] [fail] [gotcha]`) **immediately**, never
     "at compact time". **Read before you append:** an entry that already says it → strengthen that one ·
     one that CONTRADICTS it → it may be the correction of a lesson measured wrong · an `## Index` line →
-    the knowledge graduated. **Machine-memory language = ENGLISH:** HANDOVER, LESSONS and worker boards
-    are read by sessions, on every project; the user's words may stay quoted, and a language-specific
+    the knowledge graduated. **Machine-memory language = ENGLISH** (a project may pick another in an ADR):
+    HANDOVER, LESSONS and worker boards are read by sessions; the user's words may stay quoted, and a language-specific
     fact keeps its example. Human surfaces (TASKS, PLAN, reports, docs, chat) follow the project language.
 32. **Task board (`TASKS.md`)** is the cross-session truth (built-in todos are session scratch). Work ONLY
     from `## Now` (max 3–5); every item has a verifiable `done-when:`; a finished item is marked `[x]` at
@@ -198,7 +202,8 @@
     risk: `T0` measurement/doc · `T1` product code, behaviour unchanged · `T2` behaviour, security, ADR,
     contract or prompt change (only T2 needs an independent check + the owner's half). An owner step
     must be able to FAIL (it names the string that means FAIL) and is rehearsed first. The full suite
-    runs ONCE per tree: fresh at the merge/phase gate; a review reads that log (`make test-check`).
+    runs ONCE per tree: fresh at the merge/phase gate; a review reads that log (`make test-check`; no
+    Makefile → the project's own dated test log).
 42. **Parallel sessions — co-agents and agent teams** — full text: `rules-team.md`. Same-machine
     sessions have no merge layer, so every shared memory file (TASKS · LESSONS · HANDOVER · reports
     index · PLAN) has exactly ONE writer. Before a second session works in this repo, set the team up:

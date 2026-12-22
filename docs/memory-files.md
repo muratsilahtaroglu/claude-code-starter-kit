@@ -42,7 +42,7 @@ latest updates · **(d)** next steps. Block (b) is the highest-value part and th
 never discards — it is what stops the next session re-walking a dead end.
 
 - Written **before** every compact/session end (`/keel-handover`; `/keel-compact` bundles it).
-- **English**, on every project (rules §9.31) — machine-read, always imported, so EN is the cheaper
+- **English**, unless a project ADR picks another language (rules §9.31) — machine-read, always imported, so EN is the cheaper
   token per always-on line. Quoted owner wording may stay in its own language.
 - Cap: 3 blocks / see `.claude/keel-caps`. On overflow `/keel-distill` moves the oldest block's
   critical facts into `LESSONS.md` and the raw block **verbatim** into `docs/handover-archive.md`.

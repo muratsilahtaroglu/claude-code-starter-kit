@@ -83,6 +83,9 @@ be able to FAIL, a ✅ string never on the defect path, one writer per file — 
      `fail_when` / `void_when` (normalised for case, width and spaces) — that literal would pass on
      the defect path too.
    - `void_when` — what makes the run not count (a known separate defect, a down service).
+   - **A test that rests on live data** ("a day with 0 rows") goes stale overnight: late data arrives, and
+     the owner marks a FAIL that was never a defect. Build the condition on a fixed input, or put the
+     check in `preconditions` as a step the owner runs that day, with the value that voids the test.
    - `why` + `item_refs` — the item ids it closes; `parent` = the round it re-runs (`CT-MMDD-n`).
    Round level: `title`, `what` (one sentence), `est_minutes`, `preconditions` (restart, model,
    flag — the owner ticks each).

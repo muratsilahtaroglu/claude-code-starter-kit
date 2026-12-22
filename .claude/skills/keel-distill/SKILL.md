@@ -105,11 +105,11 @@ live work, and "what is @X still carrying?" becomes a directory listing again.
 
 - **Only `closed` moves.** `wip · delivered · verified` are in flight — on the board, cited from
   `## Review` (the reground hook checks those paths against disk), never swept.
-- **A move is `git mv` + citation rewrite, one pass.** Before moving, grep the repo for BOTH the full
-  path and the bare filename; rewrite every hit (index line, LESSONS, ADRs, other reports) to the
-  `done/` path in the same commit. A move that breaks one citation is worse than the clutter —
-  this sweep is the ONE sanctioned exception to §10.40's "never moved", and the rewrite is what
-  keeps the exception honest. Evidence subfolders (`<task>_<what>/`) move with their report.
+- **A move is `git mv` + the index line, one commit.** Older citations stay as written: the citation gate
+  resolves `<dir>/<file>` at its own path or in `<dir>/done/`, and some citing files may not be edited at
+  all (`docs/handover-archive.md` is frozen verbatim, §9.34). That covers a FILE beside `done/`, not a
+  folder: an evidence subfolder (`<task>_<what>/`) moves only when nothing cites a path inside it (grep
+  first). This sweep is the ONE sanctioned exception to §10.40's "never moved".
 - **Stays in the index, same section.** The `[x] closed` line keeps its status and history; only its
   file path gains `done/`. Throughput counting is untouched — done/ is INSIDE the author's folder.
 - Same write authority as every shared-file transition: the ORCHESTRATOR/owner sweeps; workers never
@@ -153,7 +153,8 @@ live work, and "what is @X still carrying?" becomes a directory listing again.
 - Stale claims (files/commands/paths that no longer exist) — fix or mark superseded. Resolve bare
   BASENAMES against the tree before flagging: field measurement found ~54% of citations are
   basename-only and DO resolve — a naive path check reports them as false staleness.
-- **Language drift (rules §9.31):** HANDOVER/LESSONS/worker boards are ENGLISH on every project.
+- **Language drift (rules §9.31):** HANDOVER/LESSONS/worker boards are ENGLISH, unless a project ADR
+  picks another language.
   Convert only the lines this run already rewrites/merges/rotates (gradual, no bulk-translation pass:
   a mass rewrite risks meaning loss and buries the real diff) — quoted user wording stays as-is.
 - Stale cap HEADERS in the memory files themselves (e.g. a LESSONS.md header still quoting an old

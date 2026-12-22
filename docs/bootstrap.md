@@ -6,8 +6,8 @@
 0. **(First session only) Bootstrap — fit the template to THIS project.** Before anything else, understand
    the project (goal, type, constraints, target platforms/hosts) and ask the **project language** (e.g.
    Turkish or English) for docs — that choice governs the HUMAN surfaces (docs, TASKS.md, PLAN.md,
-   `reports/team/*`); the MACHINE-memory files (HANDOVER.md · LESSONS.md · worker boards) are ALWAYS
-   English regardless (§9.31 language rule). Then propose a tailoring plan and **apply it only after user approval** —
+   `reports/team/*`); the MACHINE-memory files (HANDOVER.md · LESSONS.md · worker boards) are
+   English by default (§9.31; another choice is written as an ADR). Then propose a tailoring plan and **apply it only after user approval** —
    never silently keep, delete, add, or **overwrite**. First pick the mode:
 
    - **Mode A — New / greenfield project** (empty or near-empty repo): the template files are the starting

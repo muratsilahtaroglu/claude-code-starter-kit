@@ -8,7 +8,7 @@ STATUS looks right while PROVENANCE quietly disappears. That class repeated THRE
 there before the written rule (§6.18 "review what you stage") was promoted to a gate (§10.38:
 enforced beats written). Keel already depends on citations resolving: §3.10 keeps a probe alive
 because a permanent record NAMES it, §10.40 calls reports the permanent artefacts others cite, and
-`/keel-distill`'s sweep into `done/` rewrites every citation "in the same pass" — nothing checked.
+`/keel-distill`'s sweep into `done/` moves files that others cite — nothing checked.
 
 WHAT IT REPORTS, in three separate classes — a path is never silently dropped:
   GHOST        cited, exists on disk, NOT in HEAD  -> the real finding: commit it or stop citing it

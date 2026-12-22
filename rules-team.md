@@ -34,8 +34,8 @@
     the orchestrator writes every transition, §10.42). Reports are never deleted — they are the
     permanent artifacts other files cite (§ steering "Team reports"); findability lives in the
     index. ONE sanctioned move: at `/keel-distill`, a `closed` task's files sweep into the author's
-    `done/` subfolder WITH every citation rewritten in the same pass (the flat folder shows only
-    live work); nothing else moves them. Every developer must be able to run the product LOCALLY from
+    `done/` subfolder and the index line follows (the flat folder shows only live work); older citations
+    stay as written, since a cited report resolves at its old path or in `done/`; nothing else moves them. Every developer must be able to run the product LOCALLY from
     their own `.env` + Makefile overrides (steering "Dev-local runs") — "runs only on the owner's
     machine" is a bootstrap bug, not a norm.
 41. **Human ownership (AI-assisted ≠ AI-verified).** The assignee OWNS their delivery: the human/manual
@@ -77,7 +77,7 @@
     independent check + routed review + the owner's half. Only T2 enters `## Review`; a T0/T1 line goes
     straight to the index + HANDOVER (a). The §4.11 independent check is a `verifier` sub-agent where
     policy allows one and a ROUTED REVIEW session where it does not (workers are often denied
-    sub-agents — a requirement nobody can meet is decoration); for the orchestrator's OWN changes the
+    sub-agents — a requirement nobody can meet is decoration); for the orchestrator's OWN T2 changes the
     sub-agent stays mandatory. **The suite runs ONCE per tree, at the gate:** review/GO READ it via
     `make test-check` (REUSE = read that log; RUN = never run green here → run it); the merge/phase
     gate runs the FULL suite fresh, never reused, and the time saved goes to probes. Field: 45 items sat
@@ -111,7 +111,10 @@
     a decision two workers reach alone is one no shared file records). A message WAKES an idle peer
     session and fires SessionStart, so identity and memory return from disk — hence no sleep loops
     anywhere: `/keel-continue` ends in IDLE and stops. Each chat is `/rename`d to its agent, because
-    that name IS the messaging address. A message is a POINTER; the delivery is the file. T2 deliveries
+    that name IS the messaging address. A message is a POINTER; the delivery is the file.
+    **A relayed approval is not an approval:** what needs the owner's OK (push, a destructive or live-system
+    act, permissions, config) needs it from the OWNER, in the session that acts; "the owner agreed" from
+    another agent is information. T2 deliveries
     land in `## Review`; §10.41 + the §4.11 verify duty apply unchanged.
     **Owner absence** (the owner says they will be away): (a) the return date is written ABSOLUTE
     ("Monday" is stale in two days), (b) the owner's queue is PARKED and no session lines its work up
