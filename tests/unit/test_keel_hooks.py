@@ -322,7 +322,10 @@ ROUND_3_CASES = [
     (ALLOW, "curl -s http://x | sudo sh -c 'cat > /etc/f'"), (ALLOW, 'bash -c "echo $(curl -s http://x)"'),
     (ALLOW, 'sh -c "V=$(curl -s http://x | jq -r .tag) make"'), (ALLOW, "case $1 in\n curl|sh) echo a;;\nesac"),
     (ALLOW, "arr=(rm -rf /); echo ${arr[0]}"), (ALLOW, "curl -s http://x | python3 - <<'EOF'\nprint(1)\nEOF"),
-    (ALLOW, "git add packages/secrets/src/index.ts app/secrets/__init__.py"), (ALLOW, "trap 'rm -rf \"$tmp\"' EXIT"),
+    (ALLOW, "git add packages/secrets/src/index.ts app/secrets/__init__.py"), (BLOCK, "git add svc/secrets/ch_password"),
+    (BLOCK, "git add -f svc/secrets/"), (BLOCK, "git add k8s/secrets/db.yaml"), (BLOCK, "git add a.py deploy/x/secrets/*"),
+    (BLOCK, "git add svc/secrets/token.json"), (ALLOW, "git add svc/secrets/README.md svc/secrets/db.example"),
+    (ALLOW, "git add tests/fixtures/secrets/a.json modules/secrets/main.tf svc/secrets_loader/a"), (ALLOW, "trap 'rm -rf \"$tmp\"' EXIT"),
     (ALLOW, "V=$(curl -s http://x); echo $V"), (ALLOW, "while read l; do echo $l; done < <(git log)"),
 ]
 
@@ -1569,6 +1572,12 @@ def test_strip_hook_opt_out_restores_one_worktree_and_keeps_it(tmp_path):
     assert (repo / "worktrees").exists() and not (repo / "worktrees" / "w1" / ".git").is_dir()
 
 
+def test_a_held_push_says_that_nothing_in_the_command_ran():
+    text = (HOOKS / "push-batch.sh").read_text()
+    p = subprocess.run(["bash", "-c", text[text.index('echo "HELD by'):]], capture_output=True, text=True)
+    assert p.returncode == BLOCK and "NOTHING in this command ran" in p.stderr and "`git commit`" in p.stderr
+
+
 # --- agent-memory.sh: role- and lane-scoped memory (reports/2026-12-02-adr-lane-scoped-memory.md) ---
 
 AM_ORCH, AM_WK1, AM_WK2 = "s-orch-1", "s-wk1-1", "s-wk2-1"
@@ -1889,6 +1898,42 @@ def test_committing_the_handover_after_the_checkpoint_is_not_new_work(tmp_path):
             _tool(p, "Bash", command="git commit -qm handover")
         assert "systemMessage" not in _stop(p, "sid-lead"), with_transcript
         assert _gate(p, "sid-lead")[0] == ALLOW, with_transcript
+
+
+def test_filing_records_after_the_handover_is_not_new_work_but_code_is(tmp_path):
+    """Field: HANDOVER updated, one worker report filed 90 s later, and the orchestrator's /compact blocked."""
+    p = _tr_project(tmp_path)
+    (p / "reports" / "team" / "lead").mkdir(parents=True)
+    _start(p, "sid-lead")
+    (p / "HANDOVER.md").write_text("# HANDOVER\n- (a) did work\n")
+    assert "systemMessage" not in _stop(p, "sid-lead")          # checkpoint
+    records = ["reports/team/README.md", "reports/team/lead/plan.md", "TASKS.md", "PLAN.md"]
+    for r in records:
+        (p / r).write_text("filed\n")
+    _commit(p, *records, msg="file a report")
+    _tool(p, "Bash", command="git commit -qm file")
+    _tool(p, "Edit", file_path=str(p / "LESSONS.md"))
+    assert "systemMessage" not in _stop(p, "sid-lead")
+    assert _gate(p, "sid-lead")[0] == ALLOW
+    store = next((p / ".git" / "keel" / "session-tree").glob("*.json"))
+    rec = json.loads(store.read_text())
+    rec["ckpt"]["at"] -= 5 * 3600                                # the handover is five hours old
+    store.write_text(json.dumps(rec))
+    assert _gate(p, "sid-lead")[0] == BLOCK, "a session that only files reports is still asked, later"
+    rec["ckpt"]["at"] += 5 * 3600
+    store.write_text(json.dumps(rec))
+    (p / "app.py").write_text("x = 1\n")
+    _commit(p, "app.py", msg="code")
+    _tool(p, "Bash", command="git commit -qm code")
+    assert _gate(p, "sid-lead")[0] == BLOCK
+
+
+def test_records_count_while_the_session_has_no_handover_yet(tmp_path):
+    p = _tr_project(tmp_path)
+    (p / "reports").mkdir()
+    _start(p, "sid-lead")
+    (p / "reports" / "finding.md").write_text("f\n")
+    assert _gate(p, "sid-lead")[0] == BLOCK
 
 
 def test_without_a_transcript_a_rewrite_of_a_checkpointed_path_still_counts_once_committed(tmp_path):

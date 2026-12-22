@@ -16,7 +16,7 @@ and re-run with --since/--until to compare a change (an A/B over days) instead o
 
 WHAT IT READS (the transcript format is Claude Code-internal, so every field is read defensively
 and a missing one is reported, never guessed):
-  ~/.claude/projects/<project path, non-alphanumerics → '-'>/<session-id>.jsonl
+  ~/.claude (or $CLAUDE_CONFIG_DIR)/projects/<project path, non-alphanumerics → '-'>/<session-id>.jsonl
   - assistant lines' `message.usage` — deduplicated by `message.id` (one response is logged once
     per content block with the SAME usage; summing every line overcounts several-fold)
   - `system/compact_boundary` lines — compaction count; the first call after one (or after the
@@ -89,7 +89,11 @@ THRESHOLDS = (150_000, 200_000, 300_000)  # the window-cap question: how much co
 
 
 def transcript_dir(root):
-    return os.path.join(os.path.expanduser("~"), ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", root))
+    """The project's transcript folder: under CLAUDE_CONFIG_DIR when it is there, else ~/.claude."""
+    name = re.sub(r"[^A-Za-z0-9]", "-", root)
+    dirs = [os.path.join(os.path.expanduser(b), "projects", name)
+            for b in (os.environ.get("CLAUDE_CONFIG_DIR"), "~/.claude") if b]
+    return next((d for d in dirs if os.path.isdir(d)), dirs[0])
 
 
 def identity_map(root):

@@ -38,6 +38,10 @@ silence a days-long team session for good). After a checkpoint: with a transcrip
 own record counts (the tree diff carries every other lane's writes in a shared worktree); without
 one, a path that left the status list was committed, not written; and a commit counts only for paths
 that were not already dirty AT the checkpoint — committing the handover just written is not new work.
+For 4 h after a HANDOVER checkpoint, changes to RECORD files only (reports/**.md, TASKS, PLAN, LESSONS)
+are not work either: they are on disk and say why themselves. Field: an orchestrator updated HANDOVER,
+filed one worker report 90 s later, and its /compact was blocked for that commit. Past 4 h they count
+again, so a session that only files reports for days is still asked for a handover.
 Checks are serialised per session with flock (the PreCompact hooks run in parallel).
 
 Paths are PROJECT-relative (a project in a repo subdirectory works). Store: `<git-dir>/keel/
@@ -48,8 +52,8 @@ regex (Edit/Write paths and uncommitted writes are still seen); work done in the
 surface update is folded into that checkpoint; after a checkpoint (with a transcript), a file
 written by ANY tool other than Edit/Write/MultiEdit/NotebookEdit — Bash, sed -i, a formatter, make,
 an MCP file tool — counts only once committed, and a path dirty at the checkpoint re-written that way
-and committed is not seen at all; an orchestrator committing a lane's new files after its checkpoint
-is nudged for them, and without a transcript a path written then reverted keeps nudging until the
+and committed is not seen at all; an orchestrator committing a lane's new CODE after its checkpoint
+is nudged for it, and without a transcript a path written then reverted keeps nudging until the
 next update (both err toward a nudge); `git -C $(…) commit` with an
 unquoted substitution and options longer than the 400-char window are missed; a transcript rewritten
 IN PLACE (same inode) resumes at the old offset — transcripts are append-only as observed; a `git commit` that failed still counts (annoying, never unsafe); sessions sharing ONE worktree see each
@@ -72,6 +76,10 @@ from datetime import datetime
 IGNORED = re.compile(r"^(\.claude/(ritual-log|snapshots/|agent-team-sessions|compact-force)"
                      r"|reports/ritual-stats\.md)")
 KEEP_DAYS = 30
+# Files that ARE the written record. For RECORD_GRACE after a HANDOVER checkpoint they are not work that
+# still has to be written down (see the docstring).
+RECORD = re.compile(r"^(?:reports/.*\.md|(?:TASKS|PLAN|LESSONS)\.md)$")
+RECORD_GRACE = 4 * 3600
 MAX_ENTRIES = int(os.environ.get("KEEL_SESSION_TREE_MAX", "20000"))
 SAFE_SID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 WRITE_TOOLS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path",
@@ -443,7 +451,7 @@ def _checkpoint(p, base, root, surface, sha):
     head = _head(root)
     base["surfaces"] = dict(base.get("surfaces", {}), **{surface: sha})
     base.update(entries=entries, head=head, paths=[], history=False,
-                ckpt={"head": head, "dirty": sorted(entries)})
+                ckpt={"head": head, "dirty": sorted(entries), "at": time.time()})
     _save(p, base)
 
 
@@ -497,6 +505,8 @@ def check(root, sid, surface, agent="", transcript=""):
             return "quiet"
         team = _team_names(root)
         work = {k for k in ch if k != surface and not _not_mine(k, agent, surface, team)}
+        if surface == "HANDOVER.md" and time.time() - (base.get("ckpt") or {}).get("at", 0) < RECORD_GRACE:
+            work = {k for k in work if not RECORD.match(k)}
         return "stale" if work else "quiet"
     finally:
         if fd is not None:

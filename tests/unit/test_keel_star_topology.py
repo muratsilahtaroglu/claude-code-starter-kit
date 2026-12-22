@@ -157,3 +157,26 @@ def test_a_roster_name_that_itself_ends_in_digits_is_not_stripped(team):
     (team / ".claude" / "agents" / "team-etl_01_02.md").write_text("Role: worker\n")
     rc, _ = send(team, "etl_01_02")
     assert rc == BLOCK
+
+
+# --------------------------------------------------------------------------
+# A reply to an incoming message is addressed `uds:<socket>`, not by name
+# --------------------------------------------------------------------------
+
+def test_a_socket_address_is_judged_by_the_agent_behind_it(team, tmp_path, monkeypatch):
+    cfg = tmp_path / "cfg"
+    (cfg / "sessions").mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    with open(team / ".claude" / "agent-team-sessions", "a") as fh:
+        fh.write("sess-p provider 2026-08-19\nsess-o orchestrator 2026-08-19\n")
+    for pid, sid, name in ((1, "sess-p", "my-app-3f"), (2, "sess-o", "my-app-a1"), (3, "sess-x", "other"),
+                           (4, "sess-y", "provider_09_24")):
+        (cfg / "sessions" / f"{pid}.json").write_text(json.dumps(
+            {"pid": pid, "sessionId": sid, "name": name, "cwd": "/r", "messagingSocketPath": f"/run/{pid}.sock"}))
+    rc, err = send(team, "uds:/run/1.sock")
+    assert rc == BLOCK and "@frontend may not message @provider" in err
+    assert send(team, "uds:/run/4.sock")[0] == BLOCK             # unregistered, but its window name is the worker's
+    assert send(team, "uds:/run/2.sock")[0] == ALLOW             # the orchestrator
+    assert send(team, "uds:/run/3.sock")[0] == ALLOW             # outside the roster
+    assert send(team, "uds:/run/404.sock")[0] == ALLOW           # unknown: a stated limit

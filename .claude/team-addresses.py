@@ -28,6 +28,7 @@ Usage:  python3 .claude/team-addresses.py [--check] [--json] [--hook]
   --check : exit 1 when any registered identity has no live address, a name diverges from its
             identity, an UNREGISTERED live session works this repo, or one identity is driven
             from two windows.
+  --who   : print the agent behind a `uds:` address (star-topology.sh asks).
   --hook  : compact SessionStart output (a single line when healthy); ALWAYS exit 0 (fail-open —
             telemetry must never break a session start). Also performs the SELF check: if THIS
             session's identity is @X but its address is not "X", the first line says so and names
@@ -48,7 +49,9 @@ import subprocess
 import sys
 
 REGISTRY = ".claude/agent-team-sessions"
-SESSIONS_GLOB = "~/.claude/sessions/*.json"
+# A window started with CLAUDE_CONFIG_DIR keeps its records there, not in ~/.claude (field: a live team of 7
+# read as 7 closed windows). Both are read: teammates may use different ones.
+CONFIG_DIRS = (os.environ.get("CLAUDE_CONFIG_DIR"), "~/.claude")
 _BUILD_RE = re.compile(r"\.vscode-server/cli/servers/Stable-([0-9a-f]{6,})/")
 
 
@@ -126,6 +129,15 @@ def resolve(registry, records, is_alive, repo_cwd, attached=None, started=None):
                     and r.get("cwd") == repo_cwd
                     and is_alive(r.get("pid"))]
     return rows, unregistered
+
+
+def who(address, registry, records):
+    """Pure: a `uds:<socket>` address -> the agent behind it, else its window name, else ""."""
+    sock = address[4:] if address.startswith("uds:") else address
+    for rec in records:
+        if sock and rec.get("messagingSocketPath") == sock:
+            return next((a for sid, a in registry if sid == rec.get("sessionId")), rec.get("name") or "")
+    return ""
 
 
 def attachment(pid_build, build_has_client):
@@ -250,14 +262,16 @@ def format_hook(rows, unregistered):
 # ---- machine readers (Linux; every one of them fails open to "unknown") -------------------------
 
 def _load_records():
-    records = []
-    for path in glob.glob(os.path.expanduser(SESSIONS_GLOB)):
-        try:
-            with open(path) as fh:
-                records.append(json.load(fh))
-        except (OSError, ValueError):
-            continue  # a corrupt/half-written file must not break address resolution (fail-open)
-    return records
+    records = {}
+    for base in filter(None, CONFIG_DIRS):
+        for path in glob.glob(os.path.join(glob.escape(os.path.expanduser(base)), "sessions", "*.json")):
+            try:
+                with open(path) as fh:
+                    rec = json.load(fh)
+                records.setdefault(rec.get("pid"), rec)      # one pid, two folders: this window's own wins
+            except (OSError, ValueError, AttributeError):
+                continue  # a corrupt/half-written file must not break address resolution (fail-open)
+    return list(records.values())
 
 
 def _pid_alive(pid):
@@ -377,6 +391,7 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     ap.add_argument("--hook", action="store_true",
                     help="compact SessionStart output (one line when healthy); ALWAYS exit 0")
+    ap.add_argument("--who", metavar="ADDRESS", help="print the agent behind a uds: address (or nothing)")
     args = ap.parse_args(argv)
 
     repo = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
@@ -389,6 +404,9 @@ def main(argv=None):
         registry = parse_registry(fh.readlines())
 
     records = _load_records()
+    if args.who:
+        print(who(args.who, registry, records))
+        return 0
     try:
         attached = _attachment_for(records)
     except Exception:                  # the signal is a bonus, never a blocker

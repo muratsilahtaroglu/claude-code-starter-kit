@@ -17,6 +17,10 @@
 # run `/rename <agent>` so the session name IS the agent name. Where that has not been done, the
 # target simply won't match a roster entry and this hook allows the send — it never guesses.
 #
+# A `uds:<socket>` address (what an incoming message carries as `from`, so what a plain reply uses) is
+# resolved to its agent through the session records (team-addresses.py --who). An address that no
+# record explains (another machine, an unreadable record) is allowed: a stated limit.
+#
 # SCOPE. Blocks exactly one thing: a worker addressing another WORKER on this project's roster.
 # Everything else is allowed — the orchestrator to anyone, anyone to the orchestrator, a session
 # with no adopted identity (solo projects pay nothing), a target outside the roster (an unrelated
@@ -55,6 +59,10 @@ to="$(printf '%s' "$to" | sed -E 's/[[:space:]]*\[[^]]*\][[:space:]]*$//; s/^[[:
 # worker-to-worker send (found in review — the documented option silently switched this hook off).
 # Only when the name as written is NOT itself a roster member (a worker may be called `etl_01_02`).
 [ -f "$DIR/.claude/agents/team-${to}.md" ] || to="$(printf '%s' "$to" | sed -E 's/_[0-9]{2}_[0-9]{2}$//')"
+case "$to" in
+  uds:*) to="$(python3 "$(dirname "$0")/../team-addresses.py" --who "$to" 2>/dev/null)"
+         [ -f "$DIR/.claude/agents/team-${to}.md" ] || to="$(printf '%s' "$to" | sed -E 's/_[0-9]{2}_[0-9]{2}$//')" ;;
+esac
 [ -n "$to" ] || exit 0
 
 # Not a roster member → not a teammate → allowed (subagents, "main", unrelated sessions).

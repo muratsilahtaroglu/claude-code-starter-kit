@@ -14,6 +14,7 @@ fixtures directly. Backported from a live team project (`scripts/team_addresses.
 KIT-OWNED FILE (`/keel-update` TOOLING exception, `tests/unit/test_keel_*.py`).
 """
 
+import json
 import re
 import importlib.util
 import sys
@@ -297,3 +298,30 @@ def test_a_registry_line_written_twice_is_not_a_twin():
     the same pid, and row counting raised a false '2 WINDOWS (pid 11, 11)' every session start."""
     out = "\n".join(_hook([("s1", "frontend"), ("s1", "frontend")], [rec("s1", "frontend", 11)], (11,)))
     assert "WINDOWS" not in out.upper(), out
+
+
+# --------------------------------------------------------------------------
+# Windows started with CLAUDE_CONFIG_DIR, and the agent behind a socket address
+# --------------------------------------------------------------------------
+
+def test_a_team_in_another_config_folder_is_not_read_as_closed(tmp_path, monkeypatch):
+    """Field: 7 live windows under CLAUDE_CONFIG_DIR read as 7 closed ones."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for folder, name, pids in (("cfg", "frontend", (11, 12)), (".claude", "stale", (12, 13))):
+        (tmp_path / folder / "sessions").mkdir(parents=True)
+        for pid in pids:
+            (tmp_path / folder / "sessions" / f"{pid}.json").write_text(json.dumps(rec("s%d" % pid, name, pid)))
+    (tmp_path / "cfg" / "sessions" / "99.json").write_text("[]")          # not a record
+    monkeypatch.setattr(ta, "CONFIG_DIRS", (str(tmp_path / "cfg"), "~/.claude"))
+    assert {r["pid"]: r["name"] for r in ta._load_records()} == {11: "frontend", 12: "frontend", 13: "stale"}
+    monkeypatch.setattr(ta, "CONFIG_DIRS", (None, "~/.claude"))
+    assert {r["pid"] for r in ta._load_records()} == {12, 13}
+
+
+def test_who_is_behind_a_socket_address():
+    records = [dict(rec("s1", "my-app-3f", 11), messagingSocketPath="/run/a.sock"),
+               dict(rec("s9", "review", 12), messagingSocketPath="/run/b.sock"), rec("s2", "x", 13)]
+    registry = [("s1", "provider"), ("s1", "older")]
+    assert ta.who("uds:/run/a.sock", registry, records) == "provider"     # the identity, not the window name
+    assert ta.who("uds:/run/b.sock", registry, records) == "review"       # not registered: its name
+    assert ta.who("uds:/run/c.sock", registry, records) == ta.who("uds:", registry, records) == ""

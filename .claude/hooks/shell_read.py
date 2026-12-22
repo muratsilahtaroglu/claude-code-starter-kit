@@ -711,6 +711,9 @@ def _runs_download(r):
     return r.stdin.fetched
 
 
+_CODE = re.compile(r"\.(?:pyi?|[cm]?[jt]sx?|go|rs|java|kts?|rb|php|cs|c|h|cc|cpp|hpp|swift|scala|sh|tf|vue|svelte|md|html|s?css)$")
+
+
 def _secret_path(word):
     """Is this `git add` argument one of the files settings.json denies reading? -> kind or ''."""
     p = word.pat
@@ -724,7 +727,8 @@ def _secret_path(word):
         return "env"
     if re.search(r"\.(?:example|sample|template)$", base) or base in ("README.md", ".gitkeep", ".gitignore"):
         return ""
-    if parts[0] == "secrets":                        # the ROOT folder, as in settings.json: src/secrets/ is code
+    if parts[0] == "secrets" or ("secrets" in parts and not {"fixtures", "testdata"} & set(parts)
+                                 and not _CODE.search(base)):       # src/secrets/store.py is code
         return "secret"
     if re.search(r"\.(?:pem|key|p12)$", base, re.I) and not {"fixtures", "testdata"} & set(parts):
         return "secret"
@@ -757,7 +761,7 @@ def danger(command):
                     return "staging a .env file — secrets must never be committed (rules.md §5)"
                 if "secret" in kinds:
                     return ("staging a secrets/ path or a key file (.pem/.key/.p12) — secrets must never be "
-                            "committed (rules.md §5)")
+                            "committed (rules.md §5); a code folder named secrets: add its files by name")
         elif _INTERPRETER.match(r.name) and _runs_download(r):
             return "piping remote content into an interpreter (supply-chain risk, docs/security.md)"
         if r.fetched_program:

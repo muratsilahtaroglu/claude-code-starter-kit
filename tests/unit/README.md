@@ -173,6 +173,8 @@ mapping intact but reset `/list-agents`' display name, and the orchestrator misr
 unreachable" as "session dead" (`docs/steering.md` "Addressing: the session name IS the address").
 KIT-OWNED.
 
+`test_keel_adopt.py` — the `/keel-adopt` copy command, run as written: no kit reports, README, license or git-ignored local files reach the project (2026-12-22: a dry run carried 268 local files).
+
 `test_keel_team_rules.py` — the team rules (§10.40–42, `rules-team.md`) load only where there is a team:
 a team whose CLAUDE.md lacks the import is told to read them at startup, resume AND compact · a solo
 project and a wired team hear nothing · the size gate counts the file only when imported · every rule

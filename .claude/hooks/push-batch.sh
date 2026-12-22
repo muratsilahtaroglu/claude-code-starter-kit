@@ -142,5 +142,5 @@ elif mark:
 PY
 msg="$(printf '%s' "$payload" | python3 -c "$prog" "$DIR" "$(dirname "$0")" 2>/dev/null)"
 [ "$msg" = "HOLD" ] || exit 0
-echo "HELD by .claude/hooks/push-batch.sh: this session already pushed since its last boundary. Pushes go out in ONE batch per boundary — /keel-compact, a phase end, or session end (rules.md §6.15). Keep committing locally and push at the next one. Being in the same work block is not a new boundary, and neither is 'the owner said not to ask'. ONLY if the human asked for THIS push now, or something is broken until it is out: run it again and it passes (also right at the end of a session)." >&2
+echo "HELD by .claude/hooks/push-batch.sh: this session already pushed since its last boundary. NOTHING in this command ran (a \`git commit\` chained to the push did not either). Pushes go out in ONE batch per boundary — /keel-compact, a phase end, or session end (rules.md §6.15). Keep committing locally and push at the next one. Being in the same work block is not a new boundary, and neither is 'the owner said not to ask'. ONLY if the human asked for THIS push now, or something is broken until it is out: run it again and it passes (also right at the end of a session)." >&2
 exit 2

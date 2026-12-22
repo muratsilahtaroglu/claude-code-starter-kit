@@ -45,7 +45,7 @@ without them. If bootstrap pruned `.github/`, a team scale-up brings it back as 
 
 ## Secret files: what is blocked, and what is not
 
-Three layers protect `.env*`, `secrets/` and `*.key|*.pem|*.p12`. None of them is a wall on its own.
+Three layers protect `.env*`, any `secrets/` folder and `*.key|*.pem|*.p12`. None of them is a wall on its own.
 
 | Way to reach a secret file | Blocked? | By what | Evidence |
 |---|---|---|---|
@@ -54,6 +54,8 @@ Three layers protect `.env*`, `secrets/` and `*.key|*.pem|*.p12`. None of them i
 | `head`, `tail`, `tee`, `< file` in Bash | yes, per docs | the same deny rules | [permissions docs](https://code.claude.com/docs/en/permissions.md), not tried here |
 | `grep -r pattern .` (the file is not named) | **no** | — | permissions docs |
 | a script that opens the file (`python3 -c "open(...)"`) | **no** | — | permissions docs; when tried in auto mode the auto-mode check refused it, which is not a rule and does not exist in other modes |
+| Read of a nested `svc/secrets/x` | yes | `Read(./secrets/**)` matches at any depth | tried 2026-12-22 on a fake file; with no rule the same Read worked |
+| `git add` of a nested `svc/secrets/x` | yes | `.gitignore` (`secrets/`), and with `-f` or a tailored ignore file `block-dangerous.sh`; source files there (`.py`, `.ts` …) pass the hook | `tests/unit/test_keel_hooks.py` |
 | `git add` of such a file by name | yes | `block-dangerous.sh` rule 3, then the pre-commit hooks (gitleaks, tracked `.env`). Names from another command (`… \| xargs git add`) reach only the pre-commit hooks | `tests/unit/test_keel_hooks.py` |
 
 **Closing the two "no" rows — Bash sandboxing (optional, off by default).** With the sandbox on, Claude

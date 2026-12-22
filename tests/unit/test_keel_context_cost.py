@@ -130,7 +130,8 @@ def test_main_writes_the_report_and_rejects_bad_dates(tmp_path, capsys):
         assert e.code == 2
 
 
-def test_transcript_folder_name_matches_claude_codes_slug():
+def test_transcript_folder_name_matches_claude_codes_slug(monkeypatch):
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     assert cc.transcript_dir("/home/u/My_proj.v2").endswith("/.claude/projects/-home-u-My-proj-v2")
 
 
@@ -436,3 +437,14 @@ def test_the_report_shows_approval_waits_in_their_own_column(tmp_path):
     text, _ = cc.report(str(root), str(tdir), None, None)
     assert "waiting for approval" in text and "| 10m (1×) |" in text
     assert "**Waiting for approval:** 1 Bash call(s)" in text
+
+
+def test_the_transcripts_are_looked_for_in_the_config_folder_this_window_uses(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "other"))
+    default = tmp_path / ".claude" / "projects" / "-p"
+    default.mkdir(parents=True)
+    assert cc.transcript_dir("/p") == str(default)              # not in the configured folder: fall back
+    own = tmp_path / "other" / "projects" / "-p"
+    own.mkdir(parents=True)
+    assert cc.transcript_dir("/p") == str(own)

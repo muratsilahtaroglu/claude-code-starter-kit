@@ -16,10 +16,21 @@ Bucket every template path against the repo and report the three lists **before 
   `CLAUDE.md`, `Dockerfile`, ...) → **merge**, never replace.
 - **conflicting** (same path, different intent) → show a diff, ask.
 
-Safe bulk-add of only-missing files (never `cp -r` over the top; never `rm -rf .git`):
+Safe bulk-add of only-missing files (never `cp -r` over the top; never `rm -rf .git`). Copy from a FRESH
+CLONE, never from a kit folder somebody works in: such a folder also holds git-ignored files (its
+`settings.local.json`, `ritual-log`, snapshots of its memory, test logs). `<keel>` = the kit's URL or a local
+kit folder. Run it with `-n` first and read the list:
 ```bash
-rsync -av --ignore-existing <keel>/ ./ --exclude .git
+rm -rf /tmp/keel-latest && git clone --depth 1 <keel> /tmp/keel-latest
+rsync -av --ignore-existing /tmp/keel-latest/ ./ --exclude=/.git --exclude=/README.md --exclude=/LICENSE \
+  --exclude='/reports/2*.md' --exclude='/research/*/findings.md'
 ```
+The excludes are the kit's OWN record (its reports, findings, README, license), not discipline. No `rsync`
+(Windows): copy with `robocopy /XC /XN /XO` and leave the same paths out.
+
+**Will git carry it?** `git check-ignore -v .claude/settings.json .claude/hooks/block-dangerous.sh rules.md`
+must print nothing. A project that ignores `.claude/` keeps the hooks and skills on this ONE machine: propose
+un-ignoring them (the kit's `.gitignore` lists the few files under `.claude/` that stay local).
 
 ## 2. Back-fill the living docs from real code
 - `docs/architecture.md` ← reverse-engineer the **current** module map (what each real dir/file does; status ✅).
