@@ -8,7 +8,7 @@
 # One script, five registrations: PreToolUse(matcher Skill) + UserPromptSubmit +
 # UserPromptExpansion + PreCompact + SessionStart.
 #
-# TWO CONTRACTS THIS FILE KEEPS (both learned the hard way, 2026-08-19):
+# THREE CONTRACTS THIS FILE KEEPS (all learned the hard way):
 #  1. Telemetry is written ONLY when CLAUDE_PROJECT_DIR is set. Claude Code exports it to every
 #     hook, so a real invocation always has it; an ad-hoc probe piping a payload by hand does not.
 #     Defaulting to $(pwd) let test runs write into the LIVE log — the duplicate-line detector then
@@ -19,11 +19,12 @@
 #     Without it an agent team's sessions all write to one log with no attribution: "which agent
 #     compacted?" and "whose skill call was that?" become unanswerable exactly when a team makes
 #     them matter. Absent map or unadopted session -> no tag, never a failure.
-#  3. A trim never loses a line. A team's windows start in the same second and every other hook appends
+#  3. A trim does not lose the log. A team's windows start in the same second and every other hook appends
 #     without a lock. The first version (`tail > LOG.tmp && mv`) shared one temp name: a second start
 #     truncated it while the first moved it, and the whole log was gone (2026-12-22: 24 of 60 rounds with
 #     4 parallel starts). Now one start trims, the others skip, and lines that land in the old file
-#     meanwhile are carried over.
+#     within 0.2 s of the swap are carried over (after newer ones). Limits: a hook stalled longer than
+#     that loses its line; without flock (Windows) two trims can overlap and lose or repeat a few lines.
 set -u
 DIR="${CLAUDE_PROJECT_DIR:-}"
 [ -n "$DIR" ] || exit 0
@@ -41,8 +42,8 @@ agent_tag() { # -> "@name " when this session adopted an agent identity, else ""
 get() { printf '%s' "$payload" | python3 -c "import sys,json;d=json.load(sys.stdin);print($1)" 2>/dev/null || true; }
 
 trim() { # -> the last 1000 lines, atomically; see contract 3
-  python3 - "$LOG" 2>/dev/null <<'PY' || true
-import os, shutil, sys, time
+  python3 -I - "$LOG" 2>/dev/null <<'PY' || true
+import glob, os, shutil, sys, time
 
 log = os.path.realpath(sys.argv[1])
 lock = open(log + ".lock", "a")
@@ -53,6 +54,9 @@ except ImportError:
     pass                                        # no flock on this platform: the temp name is still our own
 except OSError:
     sys.exit(0)                                 # another start is trimming
+for p in glob.glob(glob.escape(log) + ".tmp*"):  # left by a trim that was killed
+    if time.time() - os.path.getmtime(p) > 3600:
+        os.unlink(p)
 old = open(log, "rb")
 lines = old.read().split(b"\n")
 if len(lines) <= 1201:
@@ -62,11 +66,16 @@ try:
     with open(tmp, "wb") as f:
         f.write(b"\n".join(lines[-1001:]))      # the last piece is what follows the final newline
     shutil.copymode(log, tmp)
-    os.replace(tmp, log)
+    try:
+        os.replace(tmp, log)
+    except PermissionError:                     # Windows refuses while we hold the old file open
+        old.close()
+        os.replace(tmp, log)
+        sys.exit(0)
 finally:
     if os.path.exists(tmp):
         os.unlink(tmp)
-for _ in range(5):                              # a hook that opened the old file just before the swap
+for _ in range(10):                             # a hook that opened the old file just before the swap
     time.sleep(0.02)
     late = old.read()
     if late:

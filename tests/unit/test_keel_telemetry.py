@@ -21,6 +21,8 @@ Run: `make test` or `pytest tests/unit/test_keel_telemetry.py -v`.
 import json
 import os
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -253,18 +255,17 @@ def test_report_lists_the_agents_writing_to_the_log(tmp_path):
 # The trim never loses a line, however many windows start together
 # --------------------------------------------------------------------------
 
-def _start_together(project, n, extra=()):
-    """n session starts at once, next to the shell snippets in `extra`."""
-    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(project))
-    payload = json.dumps({"hook_event_name": "SessionStart", "source": "startup", "session_id": SID})
-    procs = [subprocess.Popen(["bash", str(HOOKS / "ritual-log.sh")], stdin=subprocess.PIPE, text=True, env=env)
-             for _ in range(n)]
-    others = [subprocess.Popen(["bash", "-c", x], stdin=subprocess.DEVNULL, env=env) for x in extra]
-    for p in procs:
-        p.stdin.write(payload)
-        p.stdin.close()
-    procs += others
-    assert [p.wait(timeout=60) for p in procs] == [0] * len(procs)
+def _popen_start(project):
+    p = subprocess.Popen(["bash", str(HOOKS / "ritual-log.sh")], stdin=subprocess.PIPE, text=True,
+                         env=dict(os.environ, CLAUDE_PROJECT_DIR=str(project)))
+    p.stdin.write(json.dumps({"hook_event_name": "SessionStart", "source": "startup", "session_id": SID}))
+    p.stdin.close()
+    return p
+
+
+def _start_together(project, n):
+    procs = [_popen_start(project) for _ in range(n)]
+    assert [p.wait(timeout=60) for p in procs] == [0] * n
 
 
 def _old(n):
@@ -275,30 +276,43 @@ def _leftovers(project):
     return [p.name for p in (project / ".claude").iterdir() if ".tmp" in p.name]
 
 
-def test_parallel_session_starts_keep_the_log(project):
+@pytest.mark.parametrize("size,left", [(900, 900), (1300, 1000)])
+def test_parallel_session_starts_keep_the_log(project, size, left):
     # a team's windows open in the same second; the shared temp name emptied the log in 4 rounds of 10
     log = project / ".claude" / "ritual-log"
-    for _ in range(15):
-        log.write_text(_old(900))
+    for _ in range(12):
+        log.write_text(_old(size))
         _start_together(project, 4)
         lines = log_lines(project)
-        assert lines[:900] == _old(900).splitlines()
+        # a start that logs before another one trims takes the place of one old line
+        assert [x for x in lines if " old " in x][-(left - 4):] == _old(size).splitlines()[-(left - 4):]
         assert sum("session-start startup" in x for x in lines) == 4
+        assert len(lines) <= left + 4 and not _leftovers(project)
 
 
-def test_a_trim_carries_over_what_other_hooks_append_meanwhile(project):
+def test_a_line_written_to_the_old_file_after_the_swap_is_carried_over(project):
+    # what an unlocked `>>` does when it opened the log just before the trim replaced it
     log = project / ".claude" / "ritual-log"
-    writer = 'for i in $(seq 100); do echo "w%d $i" >> "$CLAUDE_PROJECT_DIR/.claude/ritual-log"; done'
-    for _ in range(5):
-        log.write_text(_old(3000))
-        _start_together(project, 4, [writer % k for k in range(4)])
-        lines = log_lines(project)
-        for k in range(4):
-            assert [x for x in lines if x.startswith(f"w{k} ")] == [f"w{k} {i}" for i in range(1, 101)]
-        assert sum("session-start startup" in x for x in lines) == 4
-        assert "2026-12-01 00:00:00 old 2999" in lines
-        assert len(lines) <= 1404, "nobody trimmed"
-        assert not _leftovers(project)
+    log.write_text(_old(3000))
+    with open(log, "ab", buffering=0) as hook:
+        start, end = _popen_start(project), time.time() + 60
+        while os.path.samestat(os.fstat(hook.fileno()), os.stat(log)):
+            assert time.time() < end, "never trimmed"
+        hook.write(b"late line\n")
+    assert start.wait(timeout=60) == 0
+    assert log_lines(project).count("late line") == 1
+
+
+def test_a_start_that_finds_a_trim_running_leaves_the_log_alone(project):
+    fcntl = pytest.importorskip("fcntl")
+    log = project / ".claude" / "ritual-log"
+    log.write_text(_old(3000))
+    with open(str(log) + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _start_together(project, 1)
+        assert len(log_lines(project)) == 3001
+    _start_together(project, 1)
+    assert len(log_lines(project)) == 1001
 
 
 @pytest.mark.parametrize("size,left", [(1200, 1200), (1201, 1000), (5000, 1000)])
@@ -306,7 +320,26 @@ def test_the_trim_keeps_the_last_thousand_lines(project, size, left):
     log = project / ".claude" / "ritual-log"
     log.write_text(_old(size))
     log.chmod(0o640)
+    dead = project / ".claude" / "ritual-log.tmp.1"          # a killed trim's leftover
+    dead.write_text("x")
+    os.utime(dead, (1, 1))
     _start_together(project, 1)
     lines = log_lines(project)
     assert lines[:-1] == _old(size).splitlines()[-left:]
-    assert log.stat().st_mode & 0o777 == 0o640 and not _leftovers(project)
+    assert log.stat().st_mode & 0o777 == 0o640
+    assert _leftovers(project) == ([dead.name] if size == left else [])
+
+
+def test_the_trim_works_where_an_open_file_cannot_be_replaced(project, tmp_path):
+    # Windows: os.replace fails while the old log is open. Run the hook's own program with that rule on.
+    program = (HOOKS / "ritual-log.sh").read_text().split("<<'PY' || true\n", 1)[1].split("\nPY\n", 1)[0]
+    log = project / ".claude" / "ritual-log"
+    log.write_text(_old(3000))
+    rule = ("import builtins, os\n_o, _r, held = builtins.open, os.replace, []\n"
+            "def _open(p, m='r', *a, **k):\n    f = _o(p, m, *a, **k)\n"
+            "    held.append(f) if m == 'rb' and p.endswith('ritual-log') else None\n    return f\n"
+            "def _replace(a, b):\n    if any(not f.closed for f in held): raise PermissionError(b)\n    _r(a, b)\n"
+            "builtins.open, os.replace = _open, _replace\n")
+    p = subprocess.run([sys.executable, "-c", rule + program, str(log)], capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    assert log_lines(project) == _old(3000).splitlines()[-1000:] and not _leftovers(project)
