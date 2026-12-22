@@ -327,8 +327,17 @@ ROUND_3_CASES = [
     (BLOCK, "git add svc/secrets/token.json"), (ALLOW, "git add svc/secrets/README.md svc/secrets/db.example"),
     (ALLOW, "git add tests/fixtures/secrets/a.json modules/secrets/main.tf svc/secrets_loader/a"),
     (ALLOW, "git add packages/secrets/package.json packages/secrets/tsconfig.build.json packages/secrets/go.mod"),
-    (ALLOW, "git add app/secrets/py.typed app/secrets/schema.sql charts/secrets/templates/secret.yaml a/secrets/Dockerfile"),
-    (BLOCK, "git add packages/secrets/src/a.ts svc/secrets/.pgpass"), (BLOCK, "git add svc/secrets"), (ALLOW, "trap 'rm -rf \"$tmp\"' EXIT"),
+    (ALLOW, "git add app/secrets/py.typed app/secrets/schema.sql a/secrets/Dockerfile"),
+    (BLOCK, "git add packages/secrets/src/a.ts svc/secrets/.pgpass"), (BLOCK, "git add svc/secrets"),
+    *((BLOCK, f"git add -f svc/secrets/{n}") for n in (
+        "prod.env db.env prod.tfvars terraform.tfstate app.properties creds.toml config.xml key.p8 key.der id.ppk vpn.ovpn "
+        "keys.gpg k.asc sa.keytab users.htpasswd server.key.bak token.json.bak creds.json.old db_password.prod api_key.v2 "
+        "token.enc creds.jsonl a.dat db.sqlite values.yaml templates/prod.json x.unheard-of *").split()),
+    (BLOCK, "git add k8s/templates/secrets/prod-token"),
+    *((ALLOW, f"git add packages/secrets/{n}") for n in (
+        "requirements.txt requirements-dev.txt CMakeLists.txt composer.json pnpm-lock.yaml .eslintrc.json .dockerignore "
+        "jest.config.json setup.cfg LICENSE.txt CHANGELOG Gemfile Chart.yaml kustomization.yaml Cargo.toml go.sum src/*.ts "
+        "yarn.lock README overview.rst").split()), (ALLOW, "trap 'rm -rf \"$tmp\"' EXIT"),
     (ALLOW, "V=$(curl -s http://x); echo $V"), (ALLOW, "while read l; do echo $l; done < <(git log)"),
 ]
 

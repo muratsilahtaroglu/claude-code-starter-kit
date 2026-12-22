@@ -230,12 +230,14 @@ def board_section():
          " · ".join("%s %d" % c for c in counts) + " (max 3-5 per lane, rules §9.32)")
     review = [l for l in section("Review").splitlines() if re.match(r"^\s*- \[[ x]\]", l)]
     # The SessionStart hook's criterion, not a new one: an `evidence:` link, and EVERY
-    # `reports/…md` path on the line exists (one existing path must not vouch for a missing one).
+    # `reports/…md` path on the line exists (one existing path must not vouch for a missing one), at its
+    # own path or swept into the author's done/ (rules §10.40).
     missing = []
     for l in review:
         paths = re.findall(r"reports/[A-Za-z0-9_./@-]+\.md", l)
-        if "evidence:" not in l or not paths or not all(os.path.exists(os.path.join(ROOT, p))
-                                                        for p in paths):
+        if "evidence:" not in l or not paths or not all(
+                os.path.exists(os.path.join(ROOT, p))
+                or os.path.exists(os.path.join(ROOT, os.path.dirname(p), "done", os.path.basename(p))) for p in paths):
             missing.append(l.strip()[:70])
     gate("## Review evidence", not missing,
          "%d item(s), all with an existing note" % len(review) if not missing

@@ -137,7 +137,8 @@ def who(address, registry, records, repo_cwd):
     for rec in records:
         if sock and rec.get("messagingSocketPath") == sock:
             return next((a for sid, a in registry if sid == rec.get("sessionId")),
-                        (rec.get("name") or "") if rec.get("cwd") == repo_cwd else "")
+                        (rec.get("name") or "") if (str(rec.get("cwd")) + "/").startswith(repo_cwd.rstrip("/") + "/")
+                        else "")
     return ""
 
 
@@ -271,15 +272,18 @@ def _load_records():
                     rec = json.load(fh)
                 pid = int(rec["pid"])
                 # one pid in two folders: a leftover and a live one. The live one carries this start time.
-                if pid not in records or (_is_current(rec) and not _is_current(records[pid])):
+                if pid not in records or _is_current(rec) > _is_current(records[pid]):
                     records[pid] = rec
-            except (OSError, ValueError, TypeError, KeyError):
+            except (OSError, ValueError, TypeError, KeyError, OverflowError):
                 continue  # a corrupt/half-written file must not break address resolution (fail-open)
     return list(records.values())
 
 
 def _is_current(rec):
-    return rec.get("procStart") is not None and str(rec["procStart"]) == str(_pid_start(rec["pid"]))
+    """2 = the process with this pid is the one recorded · 1 = the record does not say · 0 = it is another."""
+    if rec.get("procStart") is None:
+        return 1
+    return 2 if str(rec["procStart"]) == str(_pid_start(rec["pid"])) else 0
 
 
 def _pid_alive(pid):

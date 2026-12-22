@@ -96,6 +96,14 @@ def test_now_limit_is_per_lane_on_a_team_board(project):
     assert "RED  ## Now" in out
 
 
+def test_a_note_swept_into_done_still_counts_as_existing(project):
+    (project / "TASKS.md").write_text(
+        "# TASKS\n\n## Now\n\n## Review\n- [x] T1 (@t) — evidence: reports/team/t/T1_fix.md\n")
+    (project / "reports" / "team" / "t" / "done").mkdir(parents=True)
+    (project / "reports" / "team" / "t" / "done" / "T1_fix.md").write_text("x\n")
+    assert "without an existing note" not in run_local(project)[1]
+
+
 def test_review_line_without_an_existing_note_is_red(project):
     (project / "TASKS.md").write_text(
         "# TASKS\n\n## Now\n\n## Review\n- [x] T1 (@t) — evidence: reports/team/t/T1_fix.md\n")

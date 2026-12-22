@@ -711,11 +711,13 @@ def _runs_download(r):
     return r.stdin.fetched
 
 
-# In a NESTED secrets/ folder: a name with no extension (or a folder, a glob, a dotfile) or a data extension
-# holds a value; any other extension is taken for source. The root secrets/ holds nothing else.
-_VALUE = re.compile(r"^\.|^[^.]+$|[*?]|\.(?:json|ya?ml|txt|token|pass(?:wd|word)?|pwd|secret|cred(?:s|entials)?|crt|cer|pfx|jks"
-                    r"|keystore|kdbx|ini|conf|cfg|csv)$", re.I)
-_PROJECT_FILE = re.compile(r"(?:package(?:-lock)?|tsconfig[\w.-]*)\.json$|(?:Dockerfile|Makefile|README|LICENSE)$")
+# A NESTED secrets/ folder may be a code package. Only what is known to be source or a project file passes;
+# every other name there (no extension, a folder, `*`, an extension nobody listed) is taken for a value.
+_SOURCE = re.compile(r"\.(?:pyi?|[cm]?[jt]sx?|go|rs|java|kts?|rb|php|cs|c|h|cc|cpp|hpp|swift|scala|sh|tf|vue|svelte|md|rst|html"
+                     r"|s?css|sql|proto|graphql|mod|sum|lock|typed|csproj|gradle)$"
+                     r"|^(?:(?:package|package-lock|composer|tsconfig[\w.-]*|jest\.config|\.eslintrc)\.json|(?:Cargo|pyproject)\.toml"
+                     r"|requirements[\w-]*\.txt|CMakeLists\.txt|LICENSE(?:\.txt)?|setup\.cfg|(?:pnpm-lock|Chart|kustomization)\.yaml"
+                     r"|Dockerfile[\w.-]*|Makefile|Gemfile|README|CHANGELOG|\.(?:docker|npm|eslint)ignore|\.gitattributes)$")
 
 
 def _secret_path(word):
@@ -733,8 +735,7 @@ def _secret_path(word):
         return ""
     if parts[0] == "secrets":
         return "secret"
-    if "secrets" in parts and not {"fixtures", "testdata", "templates"} & set(parts) and _VALUE.search(base) \
-            and not _PROJECT_FILE.match(base):       # svc/secrets/ch_password, not src/secrets/store.py
+    if "secrets" in parts and not {"fixtures", "testdata"} & set(parts) and not _SOURCE.search(base):
         return "secret"
     if re.search(r"\.(?:pem|key|p12)$", base, re.I) and not {"fixtures", "testdata"} & set(parts):
         return "secret"

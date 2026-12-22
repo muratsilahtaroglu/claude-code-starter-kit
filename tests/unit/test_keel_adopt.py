@@ -57,3 +57,17 @@ def test_the_readme_leaves_the_same_paths_out_as_the_skill():
     if readme is None:
         pytest.skip("this project has its own README")
     assert readme == excludes(SKILL.read_text(encoding="utf-8")) != set()
+
+
+def test_a_failed_clone_never_copies_a_leftover_folder(tmp_path):
+    for name, path, old in (("README.md", KIT / "README.md", "/tmp/keel/"), ("skill", SKILL, "/tmp/keel-latest/")):
+        blocks = [b for b in re.findall(r"```bash\n(.*?)```", path.read_text(encoding="utf-8"), re.S) if "--ignore-existing" in b]
+        if not blocks:
+            continue
+        left, project = tmp_path / (name + "-left"), tmp_path / (name + "-project")
+        (left / "x").mkdir(parents=True)
+        project.mkdir()
+        block = blocks[0].replace("/path/to/your-project/", f"{project}/").replace(old.rstrip("/"), str(left))
+        block = re.sub(r"https://\S+|<keel>", "file:///nonexistent-kit", block).replace("rm -rf", "true")
+        subprocess.run(["bash", "-c", block], cwd=project, capture_output=True)
+        assert not list(project.iterdir()), name

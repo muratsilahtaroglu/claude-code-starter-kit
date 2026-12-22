@@ -18,7 +18,7 @@ TWO FILES PER ROUND, ONE WRITER EACH (rules §10.42 by construction):
     reports/live/<YYYY-MM-DD>_<CT-MMDD-n>/verdicts.jsonl  appended ONLY by the board server (owner)
 A round is FROZEN once written — a correction or a re-run is a NEW round with `parent`. Lanes and the
 orchestrator only read; the orchestrator flips items from the verdicts (no auto-flip) and commits the
-verdicts file at sync (`status` prints the exact `git add` line: a pathspec commit skips untracked files).
+verdicts file at sync (`status` prints the exact `git add` line: a commit that names only a folder skips new files).
 
 THE SCENARIO IS THE PROJECT'S. Not every product is a chatbot: what an owner step IS (a message, a
 command, a page, a report, a device), the label of its copy boxes and whether rehearsal applies are

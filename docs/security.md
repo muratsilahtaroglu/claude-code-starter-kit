@@ -55,7 +55,7 @@ Three layers protect `.env*`, any `secrets/` folder and `*.key|*.pem|*.p12`. Non
 | `grep -r pattern .` (the file is not named) | **no** | — | permissions docs |
 | a script that opens the file (`python3 -c "open(...)"`) | **no** | — | permissions docs; when tried in auto mode the auto-mode check refused it, which is not a rule and does not exist in other modes |
 | Read of a nested `svc/secrets/x` | yes | `Read(./secrets/**)` matches at any depth | tried 2026-12-22 on a fake file; with no rule the same Read worked |
-| `git add` of a nested `svc/secrets/x` | yes, by that path | `.gitignore` (`secrets/`), and with `-f` or a tailored ignore file `block-dangerous.sh`: names without an extension, data files (`.json`, `.yaml`, `.txt` …), the folder itself. Source and project files there pass, and so does `cd svc/secrets && git add x` | `tests/unit/test_keel_hooks.py` |
+| `git add` of a nested `svc/secrets/x` | yes, by that path | `.gitignore` (`secrets/`), and with `-f` or a tailored ignore file `block-dangerous.sh`: everything there except known source and project files (`.py`, `.ts`, `package.json` …). A secret written INTO such a source file passes, and so does `cd svc/secrets && git add x` | `tests/unit/test_keel_hooks.py` |
 | `git add` of such a file by name | yes | `block-dangerous.sh` rule 3, then the pre-commit hooks (gitleaks, tracked `.env`). Names from another command (`… \| xargs git add`) reach only the pre-commit hooks | `tests/unit/test_keel_hooks.py` |
 
 **Closing the two "no" rows — Bash sandboxing (optional, off by default).** With the sandbox on, Claude

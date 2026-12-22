@@ -287,7 +287,7 @@ Keel isn't only for new projects — you can bring an **already-in-progress** pr
 The kit is *overlaid, never dumped on top*: **non-destructive is the hard rule** (rules.md §0, Mode B).
 ```bash
 # clone the kit somewhere ELSE — never touch your project's .git
-git clone https://github.com/muratsilahtaroglu/claude-code-starter-kit.git /tmp/keel
+git clone https://github.com/muratsilahtaroglu/claude-code-starter-kit.git /tmp/keel &&
 # add ONLY the files you don't already have (existing files are kept, never overwritten):
 # (the excludes are the kit's own readme, license, reports and research notes)
 rsync -av --ignore-existing /tmp/keel/ /path/to/your-project/ --exclude=/.git --exclude=/README.md \
