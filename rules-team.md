@@ -8,7 +8,7 @@
 40. **Team scale-up** (one-run setup: `/keel-team`). Memory caps GROW with headcount: the AI PROPOSES a raise (a starving board, a 5+
     person `## Now`) and on approval pins it in **`.claude/keel-caps`** (`KEY=NUMBER` per line: HANDOVER ·
     LESSONS · TASKS · RULES · HANDOVER_BLOCKS · REVIEW_DAYS · LESSONS_ENTRY · TASKS_ENTRY ·
-    TASKS_ENTRY_CHARS · AUDIT_COMMITS · AGENT_MEMORY · `<FILE>_KB` · CONTEXT_KB · `<FILE>_LINE_CHARS|_LINE_TOKENS`) — owner-only, `/keel-update`-safe, never raised silently.
+    TASKS_ENTRY_CHARS · AUDIT_COMMITS · PUSHES · AGENT_MEMORY · `<FILE>_KB` · CONTEXT_KB · `<FILE>_LINE_CHARS|_LINE_TOKENS`) — owner-only, `/keel-update`-safe, never raised silently.
     **EPIC layer:** work that does not finish in one round — or one CLASS of fix spread over many
     surfaces (§10.39) — is an EPIC, not an item: `E-<name>`, body in an ADR/spec, and the board carries
     ONLY the running sub-item `E-<name>/<n>` (each independently deliverable — if it is not, the split
@@ -100,7 +100,8 @@
     file (TASKS · LESSONS · HANDOVER · reports index · PLAN) has exactly ONE writer — the
     orchestrator. A worker writes only in its own folder: `reports/team/<name>/board.md` (lane mirror
     refreshed read-only from TASKS · findings inbox on the §9.31 hot path · requests) plus its
-    spec/fix files; the orchestrator SYNCS boards into the shared files each work block with
+    spec/fix files. The session that prepares a live round may also write under `reports/live/` (`/keel-live-round`).
+    The orchestrator SYNCS boards into the shared files each work block with
     `@<name>` attribution. Without this, two writers clobber each other SILENTLY (field case:
     2026-08-12, fresh progress nearly overwritten twice during a cap pass). The owner is ONE surface too: desk decisions reach
     the owner through the orchestrator ONLY — lanes measure options, and bring the owner live test steps alone.

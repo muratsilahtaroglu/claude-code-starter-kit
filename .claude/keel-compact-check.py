@@ -156,9 +156,16 @@ def caps_section(caps):
     gate("always-loaded total", total <= cap_all * 1024, "%.1f/%d KB" % (total / 1024, cap_all))
 
 
+def surface():
+    """The session record: HANDOVER.local.md where it exists (docs/memory-files.md), else HANDOVER.md."""
+    local = "HANDOVER.local.md"
+    return local if os.path.isfile(os.path.join(ROOT, local)) else "HANDOVER.md"
+
+
 def handover_section(caps, today):
     say("HANDOVER")
-    text = read("HANDOVER.md")
+    name = surface()
+    text = read(name)
     if text is None:
         info("HANDOVER.md", "absent — not a Keel project, nothing to check")
         return
@@ -170,14 +177,20 @@ def handover_section(caps, today):
     gate("top block date", bool(top) and today in top.group(0),
          "top block heading carries %s" % today if top and today in top.group(0)
          else "top block is %s, today is %s" % (heads[0] if heads else "missing", today))
-    dirty = git("status", "--porcelain", "--", "HANDOVER.md")
-    ct = git("log", "-1", "--format=%ct", "--", "HANDOVER.md")
+    dirty = git("status", "--porcelain", "--", name)
+    ct = git("log", "-1", "--format=%ct", "--", name)
+    if name != "HANDOVER.md":       # git cannot see an ignored file: its mtime stands in for the commit time
+        info("session record", "%s (git-ignored; replaces HANDOVER.md here)" % name)
+        lines, cap = len(text.splitlines()), caps.get("HANDOVER", LINE_DEFAULTS["HANDOVER"])
+        kb, kb_cap = len(text.encode("utf-8")) / 1024, kb_default(caps, "HANDOVER")
+        gate("record size", lines <= cap and kb <= kb_cap, "%d/%d lines · %.1f/%d KB" % (lines, cap, kb, kb_cap))
+        dirty, ct = "", str(int(os.path.getmtime(os.path.join(ROOT, name))))
     fresh_commit = bool(ct) and (datetime.datetime.now().timestamp() - int(ct)) <= 1800
     # A HEURISTIC (touched recently), not proof of THIS session — same-day is not same-session, and
     # that judgment stays in the HUMAN section below.
     gate("HANDOVER touched", bool(dirty) or fresh_commit,
-         "modified in the tree" if dirty else ("committed <=30 min ago" if fresh_commit
-                                               else "not modified, last commit older than 30 min"))
+         "modified in the tree" if dirty else ("written <=30 min ago" if fresh_commit
+                                               else "not written in the last 30 min"))
     log = read(".claude/ritual-log") or ""
     def worker(tag):
         p = os.path.join(ROOT, ".claude", "agents", "team-%s.md" % tag)
@@ -201,9 +214,9 @@ def handover_section(caps, today):
             sd_s = datetime.datetime.strptime(sd[-1], "%Y-%m-%d %H:%M:%S").timestamp()
         except ValueError:          # an unreadable marker is not a settled one — fail closed
             sd_s = float("inf")
-        h_s = os.path.getmtime(os.path.join(ROOT, "HANDOVER.md"))
+        h_s = os.path.getmtime(os.path.join(ROOT, name))
         gate("STALE-DISK debt", sd_s <= h_s,
-             "settled (HANDOVER newer than %s)" % sd[-1] if sd_s <= h_s
+             "settled (%s newer than %s)" % (name, sd[-1]) if sd_s <= h_s
              else "compaction at %s crossed a dirty tree before HANDOVER was written" % sd[-1])
     else:
         gate("STALE-DISK debt", True, "none recorded")

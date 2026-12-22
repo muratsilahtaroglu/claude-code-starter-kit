@@ -29,7 +29,7 @@ GROUPS = [
     (".claude/", "#1c7ed6", [
         ("settings.json", "permissions — deny secrets · ask before push"),
         ("hooks/", "deterministic guards — block-dangerous · nudges"),
-        ("skills/", "17 /keel-* workflows — continue · team · agent-team · handover"),
+        ("skills/", "/keel-* workflows — continue · team · agent-team · handover"),
         ("agents/", "subagents — researcher · verifier · auditor"),
         ("rules/", "optional path-scoped rules"),
         ("team-addresses.py · claude-launch-wrapper.sh", "agent-team addressing — twin/attachment check · a resume keeps its name"),

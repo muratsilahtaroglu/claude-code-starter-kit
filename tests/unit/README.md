@@ -1,9 +1,10 @@
 # unit/ — why each test exists (one line per file, added with the file)
 
 <!-- `test_<name>.py` — what it guards + origin (phase/bug). Example:
-`test_scoring.py` — scoring edge cases: 0-price, missing fields (phase 2; the silent-NaN bug). -->
+`test_scoring.py` — scoring edge cases: 0-price, missing fields (phase 2; the silent-NaN bug).
+Write no test COUNT here: it went stale twice, and `pytest --collect-only -q` knows it. -->
 
-`test_keel_hooks.py` — the kit's own hook regression matrix (240 cases: block-dangerous, incl. the
+`test_keel_hooks.py` — the kit's own hook regression matrix (block-dangerous, incl. the
 FOREGROUND wait-loop rule — one-line and multi-line `until/while … sleep` blocked, a heredoc BODY,
 a short boot poll and every background call allowed, the background flag never hides another rule;
 the sleep must be in THE LOOP'S OWN body (not after it, not in quotes), a loop ended by `&` passes,
@@ -38,13 +39,13 @@ while eleven commit messages claimed a verified matrix — every one had been ru
 thrown away (`reports/2026-08-18-hook-audit.md`). KIT-OWNED: `/keel-update` replaces
 `test_keel_*.py`, so never put your project's tests in that name.
 
-`test_keel_telemetry.py` — the kit's observability layer (17 cases: ritual-log agent tagging ·
+`test_keel_telemetry.py` — the kit's observability layer (ritual-log agent tagging ·
 probe isolation · Stop-hook traces · the duplicate detector's signal · /keel-stats reporting a
 silent event kind as an INSTRUMENT gap). Origin: a false "hooks are double-firing" warning that
 ran at every session start for two days, caused by test runs writing into the live telemetry
 (`reports/2026-08-19-observability-audit.md`). KIT-OWNED — `/keel-update` replaces `test_keel_*.py`.
 
-`test_keel_context_cost.py` — the token-cost instrument `make context-cost` (35 cases: a Bash call
+`test_keel_context_cost.py` — the token-cost instrument `make context-cost` (a Bash call
 matching a settings `ask` rule (git push, also inside `&&` chains) is WAITING FOR APPROVAL, not tool
 time, and has its own report column · duplicate
 per-content-block lines count once · baseline = first call after start or compaction · per-agent
@@ -58,7 +59,7 @@ receipts counted without their sidecars, a question to the owner is waiting not 
 memory files were ~11% of per-call context on two field teams — a decision that size needs a pinned
 instrument. KIT-OWNED.
 
-`test_keel_star_topology.py` — the star wall for agent teams (14 cases: worker→worker blocked
+`test_keel_star_topology.py` — the star wall for agent teams (worker→worker blocked
 incl. the `[ref]` disambiguator · worker→orchestrator and every off-roster target allowed · solo
 projects untouched · fails open · the block is logged with @attribution). Origin: the message-driven
 team design of 2026-08-19 — a permission rule cannot express "by target", so the topology had to
@@ -76,7 +77,7 @@ scenario (`live_profile`: required, its rehearsal mode, frozen labels, step kind
 the leak scan) · inputs by reference · `owner_fills` · step-level outcomes · legacy `chat_name`
 rounds. KIT-OWNED.
 
-`test_keel_board.py` — the human work board (`/keel-board`, 72 cases: item-id spellings from the
+`test_keel_board.py` — the human work board (`/keel-board`: item-id spellings from the
 field (`me137r2`, `CO-LO r9`, `ka4/1`, `E-abs`) with git shas and plain words rejected · free-text
 id columns · TR/EN status tokens + a project's own map · index status as the last field, inside
 backticks or a dated `closed … verdict` · the assigner line at a line start, mid-line after `·`,
@@ -129,15 +130,14 @@ a gate log lost its summary to `-q`+`-q`, and a placeholder key silently routed 
 remote catalog (~20 min/run); every false-reuse case here came from three adversarial verifier
 rounds (seven). KIT-OWNED.
 
-`test_keel_team_addresses.py` — the identity→address resolver (20 cases: healthy lane · closed
+`test_keel_team_addresses.py` — the identity→address resolver (healthy lane · closed
 window · reverted display name flagged as NAME_MISMATCH not death · one session-id in two windows ·
 unregistered live session · per-identity aggregation so a stale dead row beside a live one stays
-quiet · the two-machine axis: ATTACHED/DETACHED twins from the VS Code server's client signal, never
-guessed when the signal is missing · the SELF check that tells THIS window its address diverged).
+quiet · twins of one session id told apart by START TIME (newest live, older LEFTOVER, unknown never called one) · the SELF check that tells THIS window its address diverged).
 Origin: the 2026-08-19 "name unreachable ≠ session dead" incident and the 2026-09-03 two-VS-Code-
 builds twin case; resolver backported from the field project's `scripts/team_addresses.py`. KIT-OWNED.
 
-`test_keel_launch_wrapper.py` — the resume-keeps-its-name launcher (12 cases: identity map names
+`test_keel_launch_wrapper.py` — the resume-keeps-its-name launcher (identity map names
 a resumed session · separate-arg `--resume` form · transcript `agent-name` record as fallback · map
 wins over transcript · new sessions, explicit `--name`, unknown sids pass through untouched ·
 unsafe map tokens never injected · fails open when the config dir is missing · never writes stdout · the opt-in trace records both
@@ -146,7 +146,7 @@ Origin: measured 2026-09-03 — `/rename` lands in the transcript but a `--resum
 `nameSource=derived`, so the agent name vanished on every reopen; the fix was then confirmed
 through the real IDE (three reopened tabs came up `nameSource=user`). KIT-OWNED.
 
-`test_keel_citation_gate.py` — the provenance gate (15 cases: a committed citation is clean · a
+`test_keel_citation_gate.py` — the provenance gate (a committed citation is clean · a
 note on disk but not in HEAD is a GHOST and the finding names who cites it · a report swept into
 `done/` still resolves · `..` is normalised before git is asked · a gitignored path is a THIRD class — never a ghost, silent alone, printed as context beside a real finding · a leading separator stops a foreign path's tail being read as a repo path (mutation-tested) · an unresolvable path is
 counted, never dropped · the allowlist silences a deliberate absence · a non-repo is a silent no-op).
@@ -154,8 +154,8 @@ Origin: `git commit -- <folder>` skips an untracked file in it WITHOUT erroring,
 reference the artefact never earned; measured on a live project where the class repeated three times
 in one day under a written rule, which is why §6.18 became a gate (§10.38). KIT-OWNED.
 
-`test_keel_compact_check.py` — the one-call freshness gate `/keel-compact` runs (19 cases: a fresh project passes and still prints the human step · one huge line is RED under the line cap · top-block date incl. a date-range heading · STALE-DISK debt · `## Now` counted per lane · Review line without a note · ghost citation · instrument fault fails CLOSED · a project-owned entry-budget or script-style citation gate never faults or passes silently · a worker's STALE-DISK marker is not the orchestrator's debt · caps values parse like the bash reader · defaults equal the SessionStart hook's · one existing path cannot vouch for a missing note · a raised line cap scales its KB default, in both readers · an unreadable STALE-DISK marker is not settled). Born from a ritual that cost up to 59 tool turns.
-`test_keel_entry_budget.py` — the per-entry budget for the always-imported boards plus the per-LINE cap on every always-loaded root file (45 cases; the scope axis on an agent team: a NEW LESSONS entry (or a reworded first line) needs [all]/[orch]/[lane:<agent>] on its first line, a lane tag must name a charter, old entries and solo projects pass, root LESSONS only; the line axis: a new over-token line cannot hide behind an old over-character one · fail-open on a malformed payload · relative paths resolve against the root · a new long HANDOVER line blocks · shortening passes and lengthening blocks (dominance) · a second long line beside a longer one blocks · tunable and root-only · rules/CLAUDE guarded; the entry axis: oversized new entry
+`test_keel_compact_check.py` — the one-call freshness gate `/keel-compact` runs (a fresh project passes and still prints the human step · one huge line is RED under the line cap · top-block date incl. a date-range heading · STALE-DISK debt · `## Now` counted per lane · Review line without a note · ghost citation · instrument fault fails CLOSED · a project-owned entry-budget or script-style citation gate never faults or passes silently · a worker's STALE-DISK marker is not the orchestrator's debt · caps values parse like the bash reader · defaults equal the SessionStart hook's · one existing path cannot vouch for a missing note · a raised line cap scales its KB default, in both readers · an unreadable STALE-DISK marker is not settled). Born from a ritual that cost up to 59 tool turns.
+`test_keel_entry_budget.py` — the per-entry budget for the always-imported boards plus the per-LINE cap on every always-loaded root file (the scope axis on an agent team: a NEW LESSONS entry (or a reworded first line) needs [all]/[orch]/[lane:<agent>] on its first line, a lane tag must name a charter, old entries and solo projects pass, root LESSONS only; the line axis: a new over-token line cannot hide behind an old over-character one · fail-open on a malformed payload · relative paths resolve against the root · a new long HANDOVER line blocks · shortening passes and lengthening blocks (dominance) · a second long line beside a longer one blocks · tunable and root-only · rules/CLAUDE guarded; the entry axis: oversized new entry
 blocked · the fold-in blind spot closed (an Edit with no dated line that grows an entry past budget)
 · shrinking always passes · pre-existing backlog never blocks unrelated edits · per-file caps tunable via
 keel-caps · --check baseline auto-lowers and never auto-raises · the same gate over TASKS.md board
@@ -165,7 +165,7 @@ Origin: a live project measured 450→1039 LESSONS lines in five days from entri
 multiplying — raising the file cap "was never enough"; the same disease then showed on its board
 (12 `## Review` items in 211 lines), so one hook guards both files. KIT-OWNED.
 
-`test_keel_agent_identity.py` — agent-team identity resolution in the reground hook (5 cases: the
+`test_keel_agent_identity.py` — agent-team identity resolution in the reground hook (the
 resolved session's mapping date touches to TODAY on every SessionStart · other lanes' dates are
 left alone · an unmapped session id never fabricates a row · the Session-id line still prints ·
 solo projects with no team are a silent no-op). Origin: a VS Code restart left the session id and

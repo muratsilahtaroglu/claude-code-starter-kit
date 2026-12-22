@@ -19,7 +19,7 @@ is the "is the project still following its own constitution?" sweep. Post-compac
    the section is never skipped. Field: an audit's 30 recommendations were all evaluated and none
    tracked until this table existed; a finding-producing audit that never measures change is noise.
 1. **Scope.** Phase-0 guard: if the source tree is still empty and the docs are placeholders, report
-   "phase 0 — nothing to audit yet" and stop. Otherwise the range is `$(cat .claude/last-audit)..HEAD`
+   "phase 0 — nothing to audit yet" and stop. Otherwise the range is `$(head -n1 .claude/last-audit)..HEAD`
    when the marker exists (else the last ~AUDIT_COMMITS commits, default 25).
 2. **Run.** Spawn the `auditor` subagent (`.claude/agents/auditor.md`) with the range — don't audit
    inline; the point is fresh eyes in an isolated context. Spot-check its claims before acting (§4.11:

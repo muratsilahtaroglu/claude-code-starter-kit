@@ -25,12 +25,12 @@ always — this is the umbrella, not a replacement.
    non-mechanical item and PRINTS it instead — the §9.31 sweep is yours. Why a script: on a live
    5-agent project this checklist cost 17 / 25 / 59 tool turns per ritual at the fullest context of
    the session (~37M cache reads for one run). The list it replaces, for reference:
-   - [ ] `HANDOVER.md` top block carries THIS session's `YYYY-MM-DD HH:MM` and describes THIS session
+   - [ ] `HANDOVER.md` (or `HANDOVER.local.md`, where it exists) top block carries THIS session's `YYYY-MM-DD HH:MM` and describes THIS session
          (same-day ≠ same-session: another session's block from today is still stale — add your own).
    - [ ] `TASKS.md ## Now` matches reality; finished items deleted (one-liners in block (a)).
    - [ ] No agreement / gotcha / failed approach from this conversation is still unwritten (§9.31).
-   - [ ] Caps respected (defaults — `.claude/keel-caps` overrides, rules §10.40): HANDOVER ≤ 3 blocks /
-         ~150 · LESSONS ≤ ~250 · TASKS ≤ ~100 (else `/keel-distill`) — in LINES *and* KB, with no line
+   - [ ] Caps respected (`.claude/keel-caps`; defaults in `.claude/keel-caps.example`): HANDOVER, LESSONS,
+         TASKS (else `/keel-distill`) — in LINES *and* KB, with no line
          over its per-line cap (a line cap alone once let HANDOVER reach 244 KB on 146 lines).
    - [ ] `PLAN.md` statuses + _Current focus_ current (if the project uses PLAN.md).
 3. **Offer an approved commit + the batched push** (rules.md §1.3, §6.15) — this is the natural push

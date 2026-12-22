@@ -5,7 +5,7 @@ description: Adopt Keel's discipline into an EXISTING project (brownfield) — i
 
 # /keel-adopt — bring an existing project under Keel discipline (brownfield)
 
-Use when the project **already has code + history** (rules.md §0, Mode B). Goal: overlay the template's
+Use when the project **already has code + history** (docs/bootstrap.md, Mode B). Goal: overlay the template's
 discipline **without clobbering anything**. Non-destructive is the hard rule — propose the full plan, get
 approval, then act. Nothing is overwritten without a shown diff + an explicit yes.
 

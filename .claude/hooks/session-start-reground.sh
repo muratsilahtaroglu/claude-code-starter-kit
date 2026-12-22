@@ -36,6 +36,13 @@ case "$source" in
   *)
     echo "[keel] Keel project — skim HANDOVER.md (top block) · LESSONS.md · TASKS.md '## Now' · PLAN.md (current focus) to get oriented (rules.md §1); /keel-continue does this actively (cross-checks memory vs git, then resumes, takes the next assigned item, or reports idle)." ;;
 esac
+# HANDOVER.local.md (git-ignored) replaces HANDOVER.md as the session record where it exists: a repo whose
+# HANDOVER.md is a shipped template (docs/memory-files.md). Nothing @-imports it, so say it here.
+hand="HANDOVER.md"
+if [ -f "$DIR/HANDOVER.local.md" ]; then
+  hand="HANDOVER.local.md"
+  echo "[keel] This repo's session record is HANDOVER.local.md (git-ignored, NOT auto-loaded) — READ its top block now; write session blocks there, never in HANDOVER.md."
+fi
 
 # Cap checks (rules.md §9.33): warn when a memory file needs /keel-distill. The numbers below are the
 # SOLO DEFAULTS — a team project tunes them in .claude/keel-caps (PROTECTED: /keel-update never touches
@@ -85,7 +92,7 @@ warn_cap() { # $1=file $2=max_lines
     echo "[keel] $1 is ${lines} lines (cap ~$2, project-tuned via .claude/keel-caps) — run /keel-distill before adding more."
   fi
 }
-warn_cap "HANDOVER.md" "$cap_H"
+warn_cap "$hand" "$cap_H"
 warn_cap "LESSONS.md" "$cap_L"
 warn_cap "TASKS.md" "$cap_T"
 
@@ -132,7 +139,7 @@ if [ -f "$DIR/.claude/ritual-log" ]; then
     sd=$(grep -F " STALE-DISK @${sd_me}:" "$DIR/.claude/ritual-log" 2>/dev/null | tail -1 | cut -c1-19)
     sd_fix="write the WHY into your board's findings inbox (${sd_surface}) — never HANDOVER, the orchestrator syncs it —"
   else
-    sd_surface="HANDOVER.md"
+    sd_surface="$hand"
     sd=""
     while IFS= read -r l; do
       tag=$(printf '%s' "$l" | sed -n 's/.* STALE-DISK @\([^:]*\):.*/\1/p')
@@ -140,7 +147,7 @@ if [ -f "$DIR/.claude/ritual-log" ]; then
     done <<EOF
 $(grep ' STALE-DISK' "$DIR/.claude/ritual-log" 2>/dev/null | tail -200)
 EOF
-    sd_fix="write/refresh this session's HANDOVER block (/keel-handover)"
+    sd_fix="write/refresh this session's block in ${hand} (/keel-handover)"
   fi
   if [ -n "$sd" ]; then
     sd_s=$(date -d "$sd" +%s 2>/dev/null || echo "")
@@ -295,11 +302,11 @@ COPYPY
 # Block-count check: >3 SESSION blocks in HANDOVER.md → rotation due.
 # Count only dated block headings (### YYYY-MM-DD ...) — other ### headings (e.g. the area-handover
 # index) and the unfilled <YYYY-MM-DD> placeholder must not inflate the count.
-if [ -f "$DIR/HANDOVER.md" ]; then
-  blocks=$(grep -cE '^### [0-9]{4}-[0-9]{2}-[0-9]{2}' "$DIR/HANDOVER.md" 2>/dev/null || true)
+if [ -f "$DIR/$hand" ]; then
+  blocks=$(grep -cE '^### [0-9]{4}-[0-9]{2}-[0-9]{2}' "$DIR/$hand" 2>/dev/null || true)
   blocks=${blocks:-0}
   if [ "$blocks" -gt "$cap_B" ]; then
-    echo "[keel] HANDOVER.md has ${blocks} session blocks (max ${cap_B}) — run /keel-distill to rotate the oldest to docs/handover-archive.md."
+    echo "[keel] ${hand} has ${blocks} session blocks (max ${cap_B}) — run /keel-distill to rotate the oldest to docs/handover-archive${hand#HANDOVER}."
   fi
 fi
 
@@ -308,11 +315,16 @@ fi
 # at normal commit cadence); tune freely. Skips quietly when HANDOVER.md has no commit history yet.
 if git -C "$DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   last=$(git -C "$DIR" log -1 --format=%H -- HANDOVER.md 2>/dev/null)
-  if [ -n "$last" ]; then
-    behind=$(git -C "$DIR" rev-list --count "${last}..HEAD" 2>/dev/null || true)
+  if [ -n "$last" ] || [ "$hand" != "HANDOVER.md" ]; then
+    if [ "$hand" = "HANDOVER.md" ]; then
+      behind=$(git -C "$DIR" rev-list --count "${last}..HEAD" 2>/dev/null || true)
+    else   # ignored by git: count the commits made since it was last written
+      hm=$(stat -c %Y "$DIR/$hand" 2>/dev/null || stat -f %m "$DIR/$hand" 2>/dev/null || echo "")
+      behind=$([ -n "$hm" ] && git -C "$DIR" rev-list --count --since="@$hm" HEAD 2>/dev/null || echo 0)
+    fi
     behind=${behind:-0}
     if [ "$behind" -gt 10 ]; then
-      echo "[keel] HANDOVER.md last changed ${behind} commits ago — its top block may be stale; run /keel-handover (or verify it still matches reality) before relying on it."
+      echo "[keel] ${hand} last changed ${behind} commits ago — its top block may be stale; run /keel-handover (or verify it still matches reality) before relying on it."
     fi
   fi
 fi

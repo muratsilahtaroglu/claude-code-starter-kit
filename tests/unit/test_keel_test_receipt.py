@@ -196,13 +196,13 @@ def test_racing_runs_on_a_stale_short_salt_all_end_on_one_salt(repo):
     salt.parent.mkdir(parents=True)
     code = ("import importlib.util,sys,time;s=importlib.util.spec_from_file_location('t',%r);"
             "m=importlib.util.module_from_spec(s);s.loader.exec_module(m);"
-            "time.sleep(max(0,float(sys.argv[1])-time.time()));"
+            "exec('while time.time() < float(sys.argv[1]): pass');"   # start on the same instant
             "print(m.secret_token(%r,%r))") % (TOOL, str(repo), str(repo / ".env"))
     for _ in range(5):
         salt.write_bytes(b"short")
         os.utime(str(salt), (1, 1))
         go = str(time.time() + 1.0)
-        ps = [subprocess.Popen([sys.executable, "-c", code, go], stdout=subprocess.PIPE) for _ in range(8)]
+        ps = [subprocess.Popen([sys.executable, "-c", code, go], stdout=subprocess.PIPE) for _ in range(16)]
         toks = {p.communicate(timeout=60)[0].strip() for p in ps}
         assert len(toks) == 1 and len(salt.read_bytes()) == 32, toks
 

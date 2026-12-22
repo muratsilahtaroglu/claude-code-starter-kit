@@ -11,8 +11,11 @@ Newest first; never edit past blocks. **Write the block in ENGLISH** even on a n
 surface); TASKS/PLAN/reports lines you touch stay in the project language, and the user's verbatim
 words may stay quoted as-is.
 
+**`HANDOVER.local.md` at the root?** Then it is this repo's session record: do everything below in that file and
+leave `HANDOVER.md` alone (a shipped template — docs/memory-files.md).
+
 Steps:
-1. Read the current `HANDOVER.md`. If it already has **3 blocks** (or exceeds ~150 lines), run
+1. Read the current `HANDOVER.md`. If it is at its cap (`.claude/keel-caps`; blocks, lines or KB), run
    `/keel-distill` first to rotate the oldest block out (critical facts → `LESSONS.md`, raw block →
    `docs/handover-archive.md`).
 2. Write this session's block: `### <YYYY-MM-DD HH:MM> — @<git user.name> — <one-line status>` (time =
@@ -46,7 +49,7 @@ Steps:
    pushed N commits", sha ranges, "ran /keel-distill / /keel-compact") and conversational meta ("user
    asked if I saved", "don't rush", who said what). A DECISION that merely touches git is different —
    keep the WHY ("left settings.json unstaged — it holds the machine's allow-list"), drop the mechanics.
-   At the ~150-line cap this noise is exactly what crowds out the facts that matter.
+   At the line cap this noise is exactly what crowds out the facts that matter.
    **One line = one fact.** A line that needs a second sentence of story, a table, or a round-by-round
    account is a REPORT — write it under `reports/` and leave the line as the fact + a pointer. The
    entry-budget hook blocks a new line over its per-line cap (`HANDOVER_LINE_CHARS`, default 400):

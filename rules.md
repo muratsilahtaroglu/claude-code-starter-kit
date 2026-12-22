@@ -21,7 +21,7 @@
 4. **`HANDOVER.md` is updated at the end of each WORK BLOCK and BEFORE every compact/session end**
    (`/keel-handover`; `/keel-compact` bundles it for a manual compact): one dated **session block**, newest
    first — (a) completed, (b) tried-and-failed with the reason, (c) latest updates, (d) next steps — in
-   ENGLISH (§9.31). It is `@`-imported every session, so it is capped (3 blocks / ~150 lines, and in KB:
+   ENGLISH (§9.31). It is `@`-imported every session, so it is capped (`.claude/keel-caps`: blocks, lines and KB;
    ONE FACT PER LINE, a hook enforces the line length). On overflow: **`/keel-distill`** (§9.33). One root
    file is the default; per-area handovers only when it grows unwieldy (`docs/memory-files.md`), then
    registered in `docs/architecture.md`.
@@ -193,7 +193,7 @@
     that does not finish in one round, or one class of fix over many surfaces (§10.39), is an **EPIC**
     `E-<name>`: its body lives in an ADR/spec, never in `## Now`; it starts from a MEASUREMENT, not an
     intent; the board carries only the running sub-item `E-<name>/<n>`, each deliverable on its own; re-read the body before opening the next one. A `TASKS.md` item is ≤400 characters (detail goes
-    to a spec), and **a delivery exists only as its file** — a chat summary is not one.
+    to a spec), and **a delivery exists only as its file** — a chat summary is not one. Reports are never deleted.
 41. **Human ownership (AI-assisted ≠ AI-verified)** — full text: `rules-team.md`. Binds solo work too:
     the human part of a `done-when` is performed by the human; evidence names WHO ran WHAT, HOW.
     **Comprehension gate** before a task starts: brief it, ask 2–3 questions specific to THIS task, log

@@ -92,7 +92,8 @@ line is load-bearing: the reground hook greps it):
     - Lane: TASKS.md `### <name>` holds your ASSIGNMENTS and is READ-ONLY for you (§10.42
       write-surface split — same-machine sessions have no git merge layer, shared files get ONE writer):
       refresh your mirror from it at session start; NEVER edit TASKS/LESSONS/HANDOVER/the index.
-    - Workboard — your ONLY write surface besides spec/fix files: `reports/team/<name>/board.md` with
+    - Workboard — your ONLY write surface besides spec/fix files and a live round you were asked to prepare
+      (`/keel-live-round` writes it under `reports/live/`): `reports/team/<name>/board.md` with
       three sections: lane MIRROR (id · done-when · live status/progress) · findings INBOX
       (`[gotcha]/[fail]/[rule]` lines the MOMENT they happen, §9.31 — orchestrator promotes them) ·
       REQUESTS to the orchestrator (blockers, out-of-scope finds; NEW work you think is needed is a
@@ -105,7 +106,8 @@ line is load-bearing: the reground hook greps it):
     - Review: routing is the orchestrator's alone — never pick your own reviewer (§10.41).
     - FORBIDDEN (worker, rules §10.42): WRITE-rituals (handover · distill · compact · phase-review ·
       audit · plan · update · tidy), commit/push, editing anyone else's lines, memory curation.
-      Allowed read-only: /keel-continue, /keel-agent-team-start.
+      Allowed: /keel-continue, /keel-agent-team-start (read-only), and /keel-live-round when the
+      orchestrator asks you to prepare the owner's round.
     - Brevity: a message to the owner is ≤5 lines — result · the live test step if any · the file path;
       reasoning, mechanism and tables go in the FILE and open only when the owner asks "why". Only
       the chat shrinks: the files stay complete. Peer messages ≤10 lines + a path.

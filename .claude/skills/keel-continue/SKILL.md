@@ -23,7 +23,8 @@ so an orchestrator that ends this skill having only *described* a non-empty queu
 `CLAUDE.md` `@`-imports HANDOVER.md · LESSONS.md · TASKS.md · rules.md, re-injected from disk after
 every compaction — they are ALREADY in context: do not re-Read them wholesale. Exception: if
 `git status` shows one of them MODIFIED (this session's earlier writes, or a parallel co-agent's —
-§10.42), re-Read that file: the imported copy predates the edit. Then read only what is NOT auto-loaded:
+§10.42), re-Read that file: the imported copy predates the edit. A root `HANDOVER.local.md` replaces HANDOVER.md as the session record
+and is NOT imported: Read its top block. Then read only what is NOT auto-loaded:
 - `PLAN.md` — the wip phase, its gate, _Current focus_ (skip if the project doesn't use PLAN).
 - `git log --oneline -10` + `git status` — what actually landed vs. what is in flight; uncommitted
   edits are the surest marker of a half-finished item.

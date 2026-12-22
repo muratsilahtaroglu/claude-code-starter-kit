@@ -20,6 +20,9 @@ surface="HANDOVER.md"
 if [ -n "$ag" ] && grep -q '^Role: worker' "$DIR/.claude/agents/team-${ag}.md" 2>/dev/null; then
   surface="reports/team/${ag}/board.md"
 fi
+# A repo whose HANDOVER.md is not its own (the kit itself: a shipped template) keeps the session block in a
+# git-ignored HANDOVER.local.md; where that file exists it is the surface (docs/memory-files.md).
+[ "$surface" = "HANDOVER.md" ] && [ -f "$DIR/HANDOVER.local.md" ] && surface="HANDOVER.local.md"
 
 verdict="$(python3 "$(dirname "$0")/session_tree.py" check "$DIR" "$sid" "$surface" "$ag" "$tp" 2>/dev/null)"
 case "$verdict" in
@@ -28,7 +31,9 @@ case "$verdict" in
   *) # nobase / no python: the old test. Ask git about the exact file (an unanchored grep would be
      # fooled by e.g. backend/HANDOVER.md).
      [ -z "$(git -C "$DIR" status --porcelain 2>/dev/null)" ] && exit 0
-     [ -n "$(git -C "$DIR" status --porcelain -- "$surface" 2>/dev/null)" ] && exit 0 ;;
+     [ -n "$(git -C "$DIR" status --porcelain -- "$surface" 2>/dev/null)" ] && exit 0
+     # git cannot see an ignored surface: its mtime decides.
+     [ "$surface" = "HANDOVER.local.md" ] && [ -n "$(find "$DIR/$surface" -mmin -30 2>/dev/null)" ] && exit 0 ;;
 esac
 
 # Telemetry (rules §9 observability): record that the nudge actually FIRED. Without this line a
@@ -37,8 +42,8 @@ esac
 # CLAUDE_PROJECT_DIR so an ad-hoc probe never writes into the live log.
 [ -n "${CLAUDE_PROJECT_DIR:-}" ] && \
   echo "$(date '+%F %T') nudge handover${ag:+ @$ag}" >> "${CLAUDE_PROJECT_DIR}/.claude/ritual-log" 2>/dev/null || true
-if [ "$surface" = "HANDOVER.md" ]; then
-  printf '{"systemMessage":"Reminder (rules.md §1.4): this session changed the tree but HANDOVER.md was not updated — consider /keel-handover before ending (about to /compact? run /keel-compact instead: it refreshes the disk first, then hands off)."}\n'
+if [ "${surface#HANDOVER}" != "$surface" ]; then
+  printf '{"systemMessage":"Reminder (rules.md §1.4): this session changed the tree but %s was not updated — consider /keel-handover before ending (about to /compact? run /keel-compact instead: it refreshes the disk first, then hands off)."}\n' "$surface"
 else
   printf '{"systemMessage":"Reminder (rules.md §10.42): this session changed the tree but %s was not updated — write what you did and why there before ending. /keel-handover and /keel-compact are the orchestrator'"'"'s (rules §10.42), not yours."}\n' "$surface"
 fi

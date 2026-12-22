@@ -1,11 +1,15 @@
 # Dev/test tooling only — NEVER installed into the production image (Dockerfile uses requirements/base.lock).
 # Same pinning rules as requirements/base.txt: exact `==` only (rules.md §7).
-# After editing, refresh the dev lock:
-#   pip-compile --generate-hashes -o requirements/dev.lock requirements/dev.txt
+# After editing, refresh the dev lock. The shipped lock covers every Python from 3.8 up, which needs uv:
+#   uv pip compile --universal --python-version 3.8 --generate-hashes -o requirements/dev.lock requirements/dev.txt
+# A project on ONE Python version can use pip-compile instead (`make lock`): that lock fits only the
+# Python it ran on.
 #
-# pytest is UNCOMMENTED because the kit ships a test suite that needs it
-# (tests/unit/test_keel_hooks.py). Refresh dev.lock before `make setup-dev`.
-pytest==8.3.4
+# pytest is UNCOMMENTED because the kit ships a test suite that needs it (tests/unit/test_keel_*.py).
+# Two pins: 8.3.4 has PYSEC-2026-1845 (fixed in 9.0.3), and 9.x needs Python 3.10. Below 3.10 there is no fixed
+# release, so the old pin stays there and pip-audit reports it; CI runs on 3.12 and is clean.
+pytest==9.0.3 ; python_version >= "3.10"
+pytest==8.3.4 ; python_version < "3.10"
 # pytest-xdist: parallel runs (`make test PYTEST="<venv>/bin/python -m pytest -n auto"` — tests/README.md).
 # 3.6.1 = the newest that still runs on Python 3.8 (3.8.0 needs 3.9, 3.9.0 needs 3.10); pulls execnet.
 # Field: the receipt tool's own tests 301 s -> 23 s, a 1165 s product suite -> 198 s.

@@ -58,8 +58,12 @@ started in that repo. (Docs: "Project allow rules and workspace trust".)
   `/keel-autopilot` (gated autonomy for one session: phases advance back-to-back, every gate still runs the
   full `/keel-phase-review` with real evidence, commits are local, pushes batch for ONE approval),
   `/keel-tidy` (layout-hygiene sweep, rules.md §3.10: stray/obsolete files triaged with evidence +
-  approval — module-ize · delete [git is the archive] · `scratch/archive/` · gitignore the class).
-- **Side tasks** → subagents: `researcher`, `verifier`, `auditor` (`.claude/agents/`).
+  approval — module-ize · delete [git is the archive] · `scratch/archive/` · gitignore the class),
+  `/keel-board` (the human work board: who assigned what, who did which part), `/keel-live-round` (the owner's
+  hands-on test round, marked on that board), `/keel-stats` (which rituals ran, how often), `/keel-pulse` (token cost,
+  speed and test load, this window against the last).
+- **Side tasks** → subagents: `researcher`, `verifier`, `auditor`, and the owner-triggered `observer`
+  (`.claude/agents/`).
 - **Guarantees** → hooks (`block-dangerous`, `compact-gate` (blocks a stale manual `/compact`),
   `pre-compact-snapshot`, `session-start-reground`, handover reminder, `plan-phase-nudge`,
   `owner-guard` (multi-user: blocks non-owner governance edits AND non-owner `git push` to main,
@@ -234,7 +238,7 @@ Roles from then on:
 - **Caps scale with the team:** the kit's memory caps are SOLO defaults — on a growing team the AI
   proposes larger ones (a starving `## Now`, a churning handover) and, with the owner's approval, pins
   them in **`.claude/keel-caps`** (`KEY=NUMBER` per line — every key the kit reads, with its default and meaning, is listed in
-  `.claude/keel-caps.example`; rules §10.40 names them). PROTECTED + owner-guarded: `/keel-update` never resets it, developers can't edit it.
+  `.claude/keel-caps.example`). PROTECTED + owner-guarded: `/keel-update` never resets it, developers can't edit it.
 - **Spec + solution-note convention (the board stays lean):** `TASKS.md ## Now` carries only
   id + `@owner` + `due:` + done-when; the detailed SPEC of an assignment (requirements, manual test
   scripts, acceptance details) is an owner-approved `<task>_spec.md`, and every delivered fix ships a
@@ -286,8 +290,9 @@ Roles from then on:
   clobber each other SILENTLY; the main session reads fresh co-agent writes (`git diff`) before any
   curation pass. Honest enforcement note: a co-agent runs under the owner's git identity, so
   owner-guard cannot wall it — the rule is discipline, backed by the ritual gates it cannot pass
-  (its `/compact` stalls at the compact-gate because HANDOVER is not its surface; the main session's
-  handover clears it). T2 deliveries land in `## Review` like any teammate's (§10.41).
+  (with no team identity on record its `/compact` stalls at the compact-gate, because HANDOVER is not its
+  surface; the main session's handover clears it. A worker adopted with `/keel-agent-team-start` is judged on its
+  own `board.md` instead). T2 deliveries land in `## Review` like any teammate's (§10.41).
 - **Agent teams (structured co-agents — `/keel-agent-team-create` + `/keel-agent-team-start`):** the
   owner names a roster (ONE **orchestrator** + specialized workers — `mechanic`, `frontend`, `test`,
   `provider`…; English single tokens preferred) and each agent gets an owner-approved charter in
@@ -303,13 +308,13 @@ Roles from then on:
   agent-team mode the shared memory files (TASKS · LESSONS · HANDOVER · the reports index · PLAN) are
   written by the ORCHESTRATOR alone. A worker writes only inside its own author folder:
   `reports/team/<name>/board.md` (lane mirror refreshed read-only from TASKS · findings inbox on the
-  §9.31 hot path — durable through compaction · requests) plus its spec/fix files; the orchestrator
-  syncs boards into the shared files each work block (the re-ground hook flags boards newer than
+  §9.31 hot path — durable through compaction · requests) plus its spec/fix files, and a live round it was asked to
+  prepare (`/keel-live-round`, under `reports/live/`); the orchestrator syncs boards into the shared files each work block (the re-ground hook flags boards newer than
   TASKS.md). Charters double as spawnable subagents ONLY on the orchestrator's explicit request
   (their `description` says so). Enforcement honesty: these sessions all share the owner's git
   identity, so owner-guard cannot tell them apart — the walls are the charter text, the
-  create-skill's owner gate (+ owner-guard on the charter files themselves), and the compact-gate
-  workers cannot clear.
+  create-skill's owner gate (+ owner-guard on the charter files themselves), and the compact-gate, which
+  holds a worker's `/compact` until its own `board.md` is written.
 - **Dev-local runs:** every developer runs the product on their OWN machine without editing tracked
   files — machine-local knobs (PORT, hosts, creds) come from their own `.env` (defaults documented in
   `.env.example`; Makefile targets accept `make run-x PORT=8135`-style overrides); scarce shared

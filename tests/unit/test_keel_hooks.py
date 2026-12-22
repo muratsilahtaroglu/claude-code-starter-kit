@@ -434,6 +434,7 @@ def _shell_read():
 
 
 def test_the_reader_is_linear_and_always_ends():
+    # CPU time, not wall time: on a loaded machine a parallel run failed on the clock alone
     sr = _shell_read()
     big = 20000
     for cmd in ("echo " + "x" * 10 * big, "a " * big, "$(" * big, "`" * big, "'" * big, '"' * big, "\\" * big,
@@ -441,13 +442,13 @@ def test_the_reader_is_linear_and_always_ends():
                 "timeout -a sudo " * 60 + "x bash -c 'y'", "git " + "-c " * big + "; echo push",
                 "bash <<EOF\n" + "echo hi\n" * big + "EOF", "\x0b\x0c\u00a0\x1c" * big, "bash -c '" * 200,
                 '"$(' * big, "<(" * big, "cd a; " * big):
-        t0 = time.time()
+        t0 = time.process_time()
         for read in (sr.danger, lambda c: sr.push_dirs(c, "/r")):
             try:
                 read(cmd)
             except sr.TooDeep:      # the one allowed refusal: the hook then uses its old patterns
                 pass
-        assert time.time() - t0 < 4, (cmd[:20], time.time() - t0)
+        assert time.process_time() - t0 < 4, (cmd[:20], time.process_time() - t0)
 
 
 @pytest.mark.parametrize("helper", [None, "raise RuntimeError('x')\n", "def danger(c):\n    while True: pass\n"])
@@ -549,9 +550,9 @@ def test_the_wait_loop_parse_itself_is_linear():
                 "while true; do " + "a " * 9000 + "sleep 20; done",
                 "while x; do sleep 9; done " + ">a" * 6000,  # round 3: redirect run went exponential
                 "while x; do " * 1500):
-        t0 = time.time()
+        t0 = time.process_time()
         bi.wait_loop(cmd)
-        assert time.time() - t0 < 0.5, cmd[:20]
+        assert time.process_time() - t0 < 0.5, cmd[:20]
     assert bi.wait_loop("while true; do " + "a " * 9000 + "sleep 20; done")
 
 
@@ -645,6 +646,19 @@ OWNER_EDIT_CASES = [
     (BLOCK, ".claude/agents/verifier.md"),
     (BLOCK, ".claude/rules/example.md"),
     (BLOCK, ".claude/keel-caps"),
+    # .claude/ is guarded as a whole (audit 2026-12-22: a list of names missed every tool added later)
+    (BLOCK, ".claude/team-addresses.py"),
+    (BLOCK, ".claude/git-hooks/strip-worktree-memory.sh"),
+    (BLOCK, ".claude/keel-test-inputs"),
+    (BLOCK, ".claude/a-tool-added-next-year.py"),
+    (BLOCK, ".claude/worktrees/../settings.json"),
+    # what a session writes about itself, and whole checkouts, stay open
+    (ALLOW, ".claude/agent-team-sessions"),
+    (ALLOW, ".claude/compact-force"),
+    (ALLOW, ".claude/last-audit"),
+    (ALLOW, ".claude/snapshots/x.md"),
+    (ALLOW, ".claude/worktrees/t7/src/app.py"),
+    (ALLOW, ".claude/plans/p.md"),
     (BLOCK, "./rules.md"),               # AUDIT-2026-08-18: syntactic wall, no normalisation
     (BLOCK, "docs/../rules.md"),         # AUDIT-2026-08-18
     (BLOCK, "./docs/adr/0001-x.md"),     # AUDIT-2026-08-18
@@ -1925,6 +1939,92 @@ def test_committing_the_handover_after_the_checkpoint_is_not_new_work(tmp_path):
         assert _gate(p, "sid-lead")[0] == ALLOW, with_transcript
 
 
+LOCAL_BLOCK = "# local\n\n### 2026-12-22 10:00 — ok\n- (a) %s\n"
+
+
+def test_a_local_handover_replaces_the_shipped_template_everywhere(tmp_path):
+    """The kit's own case: HANDOVER.md ships to every clone, so nobody wrote it and each /compact was blocked."""
+    p = _session_project(tmp_path)
+    (p / ".git" / "info" / "exclude").write_text("HANDOVER.local.md\n")   # git-ignored, as in the kit
+    (p / "HANDOVER.local.md").write_text(LOCAL_BLOCK % "old")
+    _start(p, "sid-lead")
+    (p / "work.py").write_text("x = 1\n")
+    assert "HANDOVER.local.md was not updated" in _stop(p, "sid-lead")
+    rc, out = _gate(p, "sid-lead")
+    assert rc == BLOCK and "HANDOVER.local.md was not updated" in out and "Run /keel-compact" in out
+    (p / "HANDOVER.md").write_text("# the template was edited: that is work, not a handover\n")
+    assert _gate(p, "sid-lead")[0] == BLOCK
+    run_hook("pre-compact-snapshot.sh", _payload(p, trigger="auto", session_id="sid-lead"), p)
+    assert "HANDOVER.local.md untouched" in _stale_lines(p)[-1]
+    old = time.time() - 3600
+    os.utime(str(p / "HANDOVER.local.md"), (old, old))
+    _, out = run_hook("session-start-reground.sh", _payload(p, source="compact", session_id="sid-lead"), p)
+    assert "with HANDOVER.local.md untouched" in out and "READ its top block now" in out
+    (p / "HANDOVER.local.md").write_text(LOCAL_BLOCK % "did work")
+    later = time.time() + 5                                      # newer than the marker's whole second
+    os.utime(str(p / "HANDOVER.local.md"), (later, later))
+    assert "systemMessage" not in _stop(p, "sid-lead")
+    assert _gate(p, "sid-lead")[0] == ALLOW
+    _, out = run_hook("session-start-reground.sh", _payload(p, source="compact", session_id="sid-lead"), p)
+    assert "STALE-DISK debt" not in out
+    assert any(f.name.endswith("-HANDOVER.local.md") for f in (p / ".claude" / "snapshots").iterdir())
+
+
+def test_a_local_handover_created_mid_session_counts_as_the_update(tmp_path):
+    p = _session_project(tmp_path)
+    _start(p, "sid-lead")
+    (p / "work.py").write_text("x = 1\n")
+    assert _gate(p, "sid-lead")[0] == BLOCK
+    (p / "HANDOVER.local.md").write_text(LOCAL_BLOCK % "did work")
+    assert _gate(p, "sid-lead")[0] == ALLOW
+
+
+def test_a_local_handover_without_a_baseline_is_judged_by_its_age(tmp_path):
+    """git cannot see an ignored file, so the old dirty-tree test would block for ever."""
+    p = _session_project(tmp_path)
+    (p / ".git" / "info" / "exclude").write_text("HANDOVER.local.md\n")
+    f = p / "HANDOVER.local.md"
+    f.write_text(LOCAL_BLOCK % "fresh")
+    assert _gate(p, "sid-nobase")[0] == ALLOW and "systemMessage" not in _stop(p, "sid-nobase")
+    run_hook("pre-compact-snapshot.sh", _payload(p, trigger="auto", session_id="sid-nobase"), p)
+    assert _stale_lines(p) == []
+    old = time.time() - 3600
+    os.utime(str(f), (old, old))
+    assert _gate(p, "sid-nobase")[0] == BLOCK and "HANDOVER.local.md" in _stop(p, "sid-nobase")
+    run_hook("pre-compact-snapshot.sh", _payload(p, trigger="auto", session_id="sid-nobase"), p)
+    assert len(_stale_lines(p)) == 1
+
+
+def test_a_local_handover_does_not_change_a_worker_s_surface(tmp_path):
+    p = _session_project(tmp_path)
+    (p / "HANDOVER.local.md").write_text(LOCAL_BLOCK % "old")
+    _start(p, "sid-bob")
+    (p / "work.py").write_text("x = 1\n")
+    (p / "HANDOVER.local.md").write_text(LOCAL_BLOCK % "someone else wrote this")
+    rc, out = _gate(p, "sid-bob")
+    assert rc == BLOCK and "reports/team/bob/board.md was not updated" in out
+
+
+@pytest.mark.parametrize("script,payload", [
+    ("compact-gate.sh", {"trigger": "manual", "session_id": "sid-x"}),
+    ("pre-compact-snapshot.sh", {"trigger": "auto", "session_id": "sid-x"}),
+    ("owner-guard.sh", {"tool_name": "Edit", "tool_input": {"file_path": "rules.md"}}),
+])
+def test_a_hand_piped_probe_never_writes_the_live_log(script, payload, armed_repo):
+    """A probe from the shell left a false STALE-DISK debt (audit 2026-12-22). The WALL still holds."""
+    (armed_repo / "HANDOVER.md").write_text("x\n")
+    git("add", "HANDOVER.md", cwd=armed_repo)
+    git("-c", "user.name=t", "commit", "-qm", "h", cwd=armed_repo)
+    (armed_repo / "TASKS.md").write_text("new\n")
+    git("commit", "-qam", "t", cwd=armed_repo)                      # HANDOVER is behind HEAD
+    (armed_repo / "work.py").write_text("x = 1\n")                 # and the tree is dirty: stale
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+    r = subprocess.run(["bash", str(HOOKS / script)], input=json.dumps(payload), capture_output=True,
+                       text=True, env=env, cwd=str(armed_repo))
+    assert r.returncode == (ALLOW if script.startswith("pre-") else BLOCK)
+    assert not (armed_repo / ".claude" / "ritual-log").exists()
+
+
 def test_filing_records_after_the_handover_is_not_new_work_but_code_is(tmp_path):
     """Field: HANDOVER updated, one worker report filed 90 s later, and the orchestrator's /compact blocked."""
     p = _tr_project(tmp_path)
@@ -2525,9 +2625,9 @@ def test_the_history_regex_stays_fast_on_hostile_input():
     st = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(st)
     for cmd in ["git " + "--git-dir " * 60 + "x", 'git -c "' * 12000, " git" * 20000]:
-        t = time.time()
+        t = time.process_time()
         list(st._history_calls(cmd))
-        assert time.time() - t < 2.0, cmd[:30]
+        assert time.process_time() - t < 2.0, cmd[:30]
 
 
 def test_an_untimestamped_request_blob_never_counts_as_a_call(tmp_path):

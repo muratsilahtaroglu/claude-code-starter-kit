@@ -13,6 +13,7 @@ KIT-OWNED FILE (`/keel-update` TOOLING exception, `tests/unit/test_keel_*.py`).
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -392,6 +393,24 @@ def test_an_undecodable_byte_in_keel_caps_does_not_silence_check(handover):
     assert eb.read_caps(str(handover)) == {"LESSONS_ENTRY": 20}
     assert eb.max_lines(str(handover), {"cap_key": "LESSONS_ENTRY", "default": 8}) == 20, \
         "one parser: spaces around '=' used to fall back to the default in the entry gate only"
+
+
+def test_every_key_in_the_example_file_is_known(handover):
+    """PUSHES was in the reference but not in the set, so a typo of it was silent (audit 2026-12-22)."""
+    eb = _load_hook()
+    text = (Path(__file__).resolve().parents[2] / ".claude" / "keel-caps.example").read_text(encoding="utf-8")
+    keys = set(re.findall(r"^# ([A-Z][A-Z_]+)=\d", text, re.M))
+    assert "PUSHES" in keys and len(keys) > 15
+    assert keys <= eb.KNOWN_CAP_KEYS, keys - eb.KNOWN_CAP_KEYS
+    (handover / ".claude" / "keel-caps").write_text("PUSHE=0\n")
+    assert "`PUSHES`" in eb.caps_notes(str(handover))[0]
+
+
+def test_a_local_handover_has_the_same_line_cap(handover):
+    f = handover / "HANDOVER.local.md"
+    f.write_text("# local\n")
+    payload = {"tool_name": "Write", "tool_input": {"file_path": str(f), "content": "# local\n- " + "x" * 900 + "\n"}}
+    assert run(handover, payload)[0] == 2
 
 
 def test_a_project_key_that_is_a_word_subset_of_a_known_key_is_not_a_typo(handover):

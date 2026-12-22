@@ -36,6 +36,9 @@ surface="HANDOVER.md"
 if [ -n "$ag" ] && grep -q '^Role: worker' "$DIR/.claude/agents/team-${ag}.md" 2>/dev/null; then
   surface="reports/team/${ag}/board.md"
 fi
+# A repo whose HANDOVER.md is not its own (the kit itself: a shipped template) keeps the session block in a
+# git-ignored HANDOVER.local.md; where that file exists it is the surface (docs/memory-files.md).
+[ "$surface" = "HANDOVER.md" ] && [ -f "$DIR/HANDOVER.local.md" ] && surface="HANDOVER.local.md"
 
 # What THIS session changed, against the baseline the SessionStart hook recorded (session_tree.py):
 # a team tree is never clean, so "tree dirty?" blocked sessions that had changed nothing. A surface
@@ -51,6 +54,8 @@ case "$verdict" in
     [ -z "$changed" ] && exit 0                                          # clean tree → nothing unsaved
     # Surface modified in the working tree → the ritual ran (or is running) → fresh enough.
     [ -n "$(git -C "$DIR" status --porcelain -- "$surface" 2>/dev/null)" ] && exit 0
+    # git cannot see an ignored surface: written in the last 30 min → fresh enough.
+    [ "$surface" = "HANDOVER.local.md" ] && [ -n "$(find "$DIR/$surface" -mmin -30 2>/dev/null)" ] && exit 0
     # Surface committed as the most recent history touching it AND that commit is FRESH (≤30 min):
     # covers "write it → approved commit → compact right after". The freshness bound matters —
     # without it, any session starting from a surface-carrying commit would pass forever.
@@ -62,9 +67,10 @@ case "$verdict" in
     fi ;;
 esac
 
-echo "$(date '+%F %T') compact-gate BLOCK${ag:+ @$ag}: stale manual /compact" >> "$DIR/.claude/ritual-log" 2>/dev/null || true
-if [ "$surface" = "HANDOVER.md" ]; then
-  echo "[keel] /compact BLOCKED: this session changed the tree but HANDOVER.md was not updated — the summary would be the only record of this session. Run /keel-compact (refreshes HANDOVER/LESSONS/TASKS/PLAN, then hands you back to /compact). Emergency bypass: '/compact keel-force' or 'touch .claude/compact-force' then /compact." >&2
+[ -n "${CLAUDE_PROJECT_DIR:-}" ] && \
+  echo "$(date '+%F %T') compact-gate BLOCK${ag:+ @$ag}: stale manual /compact" >> "${CLAUDE_PROJECT_DIR}/.claude/ritual-log" 2>/dev/null || true
+if [ "${surface#HANDOVER}" != "$surface" ]; then
+  echo "[keel] /compact BLOCKED: this session changed the tree but ${surface} was not updated — the summary would be the only record of this session. Run /keel-compact (refreshes HANDOVER/LESSONS/TASKS/PLAN, then hands you back to /compact). Emergency bypass: '/compact keel-force' or 'touch .claude/compact-force' then /compact." >&2
 else
   echo "[keel] /compact BLOCKED: this session changed the tree but ${surface} was not updated — write what you did and why there, then /compact again. Rituals are the orchestrator's (rules §10.42): do not run /keel-compact or /keel-handover. Emergency bypass: '/compact keel-force' or 'touch .claude/compact-force' then /compact." >&2
 fi

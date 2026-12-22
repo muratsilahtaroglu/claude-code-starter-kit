@@ -37,7 +37,8 @@ git -C /tmp/keel-latest rev-parse --short HEAD   # record for the handover line
   `.claude/settings.json` (permissions merge = union, keep the project's) · `.gitignore` ·
   `.pre-commit-config.yaml` · `pyproject.toml` · `Makefile` · `Dockerfile*` · `.dockerignore` ·
   `docker-compose.yml` · `.editorconfig` · `.github/*` (workflows + PR template) ·
-  `docs/layouts.md` · `docs/user_manual.md` · **folder READMEs that carry KIT DOCTRINE inside a
+  `docs/layouts.md` · `docs/user_manual.md` · `.claude/citation-allow` (offer the kit's new lines, keep every line of
+  the project's) · **folder READMEs that carry KIT DOCTRINE inside a
   PROTECTED tree** — `scratch/README.md`, `tests/README.md`, `tests/*/README.md`: the folder's
   CONTENTS are the project's, but the README states the kit's rule for that folder and projects
   tailor it, so it is diffed hunk-by-hunk rather than skipped with the tree (without this the
@@ -48,7 +49,8 @@ git -C /tmp/keel-latest rev-parse --short HEAD   # record for the handover line
   `.claude/hooks/**` · `.claude/git-hooks/**` · `.claude/*.py` · `.claude/keel_board/**` (the work-board tool) · `.claude/pytest_plugins/**` (`keel_netguard` + `keel_readset`, loaded by `make test`) · `.claude/claude-launch-wrapper.sh` (kit-owned tools that sit at the `.claude/` root — team-addresses, ritual-report, the launch wrapper) · `.claude/agents/{researcher,verifier,auditor,observer,README}.md` · `.claude/rules/README.md`
   (+ example) · `tests/unit/test_keel_*.py` · `docs/security.md` · `docs/steering.md` ·
   `docs/memory-files.md` · `docs/bootstrap.md` · `.claude/keel-caps.example` (the key reference; the project's own
-  `.claude/keel-caps` stays PROTECTED) ·
+  `.claude/keel-caps` stays PROTECTED) · `VERSION` (the KIT's version, not the product's — a project that keeps its
+  own version there is asked first) ·
   `docs/adr/0000-adr-template.md` · `docs/adr/README.md` · `docs/assets/` · `CONTRIBUTING.md`
   (kit-meta by its own first line) · folder `README.md`s.
 

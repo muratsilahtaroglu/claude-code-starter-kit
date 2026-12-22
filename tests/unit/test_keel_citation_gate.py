@@ -67,7 +67,7 @@ def test_cited_but_never_committed_is_a_ghost(repo):
 
 def test_swept_report_still_resolves_through_its_done_variant(repo):
     """/keel-distill moves a closed task's files into `done/`, and some citing files are FROZEN
-    (docs/handover-archive.md, §1.4) so their paths can never be rewritten."""
+    (docs/handover-archive.md, §9.33) so their paths can never be rewritten."""
     (repo / "reports" / "done").mkdir()
     sh("git", "mv", "reports/note.md", "reports/done/note.md", cwd=repo)
     sh("git", "commit", "-qm", "sweep", cwd=repo)

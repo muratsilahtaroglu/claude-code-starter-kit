@@ -86,6 +86,23 @@ def test_stale_disk_debt_is_red_until_handover_is_newer(project):
     assert rc == 1 and "crossed a dirty tree" in out
 
 
+def test_a_local_handover_is_the_record_where_it_exists(project):
+    """A repo whose HANDOVER.md is a shipped template (docs/memory-files.md)."""
+    (project / "HANDOVER.md").write_text("# HANDOVER (TEMPLATE)\n\n### <YYYY-MM-DD> — <status>\n")
+    assert run_local(project)[0] == 1
+    f = project / "HANDOVER.local.md"
+    f.write_text("# local\n\n### %s 10:00 — ok\n- (a) done\n" % TODAY)
+    rc, out = run_local(project)
+    assert rc == 0 and "HANDOVER.local.md (git-ignored" in out, out
+    old = datetime.datetime.now().timestamp() - 3600
+    os.utime(f, (old, old))
+    rc, out = run_local(project)
+    assert rc == 1 and "not written in the last 30 min" in out
+    f.write_text("# local\n\n### %s 10:00 — ok\n%s" % (TODAY, "- x\n" * 200))
+    rc, out = run_local(project)
+    assert rc == 1 and "RED  record size" in out
+
+
 def test_now_limit_is_per_lane_on_a_team_board(project):
     lane = "".join("- [ ] co%d: x — done-when: y\n" % i for i in range(4))
     (project / "TASKS.md").write_text("# TASKS\n\n## Now\n### alpha\n%s### beta\n%s" % (lane, lane))

@@ -94,7 +94,7 @@ PROFILES = {
 # Per-LINE caps for every always-loaded file (see header: THE SECOND BLIND SPOT). Keyed by the file
 # name AT THE PROJECT ROOT — a `docs/x/TASKS.md` is not @-imported and is not guarded here.
 LINE_CAPS = {"CLAUDE.md": "CLAUDE", "rules.md": "RULES", "rules-team.md": "RULES", "HANDOVER.md": "HANDOVER",
-             "LESSONS.md": "LESSONS", "TASKS.md": "TASKS"}
+             "HANDOVER.local.md": "HANDOVER", "LESSONS.md": "LESSONS", "TASKS.md": "TASKS"}
 LINE_CHARS_DEFAULT = 400
 
 
@@ -240,7 +240,7 @@ def _msg(bad, cap, name, prof, char_cap=None):
 
 KNOWN_CAP_KEYS = {"HANDOVER", "LESSONS", "TASKS", "RULES", "HANDOVER_BLOCKS", "REVIEW_DAYS",
                   "LESSONS_ENTRY", "TASKS_ENTRY", "TASKS_ENTRY_CHARS", "CONTEXT_KB", "AUDIT_COMMITS",
-                  "AGENT_MEMORY"}
+                  "AGENT_MEMORY", "PUSHES"}
 for _k in LINE_CAPS.values():
     KNOWN_CAP_KEYS |= {_k + "_KB", _k + "_LINE_CHARS", _k + "_LINE_TOKENS"}
 

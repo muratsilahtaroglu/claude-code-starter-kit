@@ -32,7 +32,7 @@ One exception, by construction: `HANDOVER.md`'s `_Last updated: <date>_` freshne
 OUTSIDE the doctrine blockquote and is meant to change. Both checks below look only at the `>` block,
 so it is never flagged.
 
-`/keel-distill` §4 lints headers on this rule; the SessionStart hook flags dated lines and hard-coded
+`/keel-distill` §5 lints headers on this rule; the SessionStart hook flags dated lines and hard-coded
 cap numbers inside a header.
 
 ## `HANDOVER.md` — what happened, newest first
@@ -49,6 +49,15 @@ never discards — it is what stops the next session re-walking a dead end.
   The archive is never imported — grep it on demand.
 - Strip session narration as you write: "pushed N commits", sha ranges, "ran /keel-distill", "user
   asked if I saved". Keep decisions and their WHY.
+
+**A repo that SHIPS its `HANDOVER.md` (a template, a starter kit).** A real session block there would go out
+to everyone who clones it, so nobody writes one, and every manual `/compact` is then blocked. Create a
+git-ignored `HANDOVER.local.md` at the root (same block format). Where it exists, it is the session record:
+the compact gate, the reminders, STALE-DISK, the caps and `/keel-compact` all look at it instead. It is NOT
+`@`-imported; the SessionStart hook tells the session to read it. It stays on this machine: `/keel-distill`
+rotates its old blocks to `docs/handover-archive.local.md` (also ignored). A lesson, task or open decision about
+the repo's own development goes in it too when `LESSONS.md` and `TASKS.md` are templates as well. A normal
+project does not need this file.
 
 **Scaling (optional).** On a large multi-area project each area may get its own
 `<area>/HANDOVER.md` with the same block format and cap, wired through a nested `<area>/CLAUDE.md`

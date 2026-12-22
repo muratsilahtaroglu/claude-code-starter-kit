@@ -12,3 +12,6 @@ scratch/co56/premise_check.py       # scratch/README.md example of the 1-line-pu
 reports/team/co-agent/r25_go_smoke_2026-08-12.md  # field example quoted in the team reports template
 .claude/hooks/hooks.json            # named in reports/2026-08-18-hook-audit.md as the plugin-era registry that was RETIRED in v0.8.23
 .claude/hooks/../rules.md           # reports/2026-08-18-hook-audit.md:75 quotes this to demonstrate `..` handling — it is the example, not a citation
+.claude/keel-board.json             # project-owned board config: docs and skills name the file a project MAY create
+reports/team/wk1/memory.md          # probe fixture named in reports/2026-12-02-adr-lane-scoped-memory.md, run in a throwaway repo
+reports/team/wk2/memory.md          # same probe

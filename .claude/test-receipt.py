@@ -166,14 +166,26 @@ SALT_GRACE_S = 5  # a short salt younger than this may still be being written by
 _EPHEMERAL = os.urandom(32)  # stand-in when no salt is usable: consistent within ONE process only
 
 
+def _salt_lock(p):
+    """An exclusive lock beside the salt (released by closing the fd), or None where there is no fcntl."""
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    fd = os.open(p + ".lock", os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
 def _salt(root):
     """A random per-repo key, 0600, in the shared store's parent (git-common-dir/keel): every
     worktree of the repo uses the same one, nothing outside this machine ever sees it. Created
     only by O_EXCL (never through a link); a salt left short by a crash is moved aside by ONE
     rename (a single racer wins) so the next creator is again the only one. When no salt is
     usable, a per-process key: run-internal comparisons hold, nothing matches across runs → RUN.
-    Known limit: runs racing to recover a short salt can, in a stat→rename window, still move a
-    fresh salt aside — the cost is one spurious RUN, never a false REUSE (tokens under different
+    The check and the rename happen under one lock: without it a racer whose check was already done
+    moved the FRESH salt aside (seen once in ~25 loaded runs, 2026-12-22). Without fcntl (Windows)
+    that window stays — the cost is one spurious RUN, never a false REUSE (tokens under different
     keys never match)."""
     d = os.path.dirname(store_dir(root))
     p = os.path.join(d, "secret-salt")
@@ -201,6 +213,7 @@ def _salt(root):
                 k = got
                 break
             if time.time() - st.st_mtime > SALT_GRACE_S:  # left short by a crash / a full disk
+                lock = _salt_lock(p)
                 try:
                     cur = os.stat(p)
                     # still THAT short file: inode AND size AND mtime — a freed inode number is
@@ -214,6 +227,9 @@ def _salt(root):
                             pass  # a leftover aside-file is never read
                 except FileNotFoundError:
                     pass  # another run moved it first
+                finally:
+                    if lock is not None:
+                        os.close(lock)
                 continue
             time.sleep(0.05)  # a concurrent run is still writing it
         else:

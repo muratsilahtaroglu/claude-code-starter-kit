@@ -30,7 +30,7 @@ a checkpoint: only the paths it committed that were not dirty at the checkpoint)
 
 Not counted: another TEAM agent's `reports/team/<other>/**` except its `memory.md` (the
 orchestrator's to write); `scratch/**` when the surface is HANDOVER; what the hooks write.
-SURFACE updated = its CONTENT differs from the sha256 taken at baseline (HANDOVER.md and every
+SURFACE updated = its CONTENT differs from the sha256 taken at baseline (HANDOVER.md, HANDOVER.local.md, every
 `reports/team/*/board.md`): not "dirty", not "in a commit" — neither says whose change it was.
 A surface update is a CHECKPOINT: the check that sees it re-stamps the surface, the tree and HEAD and
 clears the recorded work, so work AFTER it nudges again until the next update (one update used to
@@ -80,6 +80,9 @@ KEEP_DAYS = 30
 # still has to be written down (see the docstring).
 RECORD = re.compile(r"^(?:reports/.*\.md|(?:TASKS|PLAN|LESSONS)\.md)$")
 RECORD_GRACE = 4 * 3600
+# The orchestrator's / a solo session's surface. The local one is git-ignored and, where it exists, replaces
+# the first (a repo whose HANDOVER.md is a shipped template — docs/memory-files.md); the callers pick.
+HANDOVERS = ("HANDOVER.md", "HANDOVER.local.md")
 MAX_ENTRIES = int(os.environ.get("KEEL_SESSION_TREE_MAX", "20000"))
 SAFE_SID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 WRITE_TOOLS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path",
@@ -162,7 +165,7 @@ def _entries(root):
 
 def _surfaces(root):
     """sha256 of every file that can be a role's surface (role is resolved later, at check time)."""
-    out = {"HANDOVER.md": _sha(os.path.join(root, "HANDOVER.md"))}
+    out = {f: _sha(os.path.join(root, f)) for f in HANDOVERS}
     team = os.path.join(root, "reports", "team")
     for d in (os.listdir(team) if os.path.isdir(team) else []):
         rel = "reports/team/%s/board.md" % d
@@ -204,7 +207,7 @@ def _not_mine(path, agent, surface, team):
     # memory.md in a worker's folder is the ORCHESTRATOR's to write (rules §10.42), so it stays work.
     if m and m.group(1) != agent and m.group(1) in team and not path.endswith("/memory.md"):
         return True
-    return surface == "HANDOVER.md" and path.startswith("scratch/")
+    return surface in HANDOVERS and path.startswith("scratch/")
 
 
 
@@ -506,7 +509,7 @@ def check(root, sid, surface, agent="", transcript=""):
         team = _team_names(root)
         work = {k for k in ch if k != surface and not _not_mine(k, agent, surface, team)}
         age = time.time() - (base.get("ckpt") or {}).get("at", 0)
-        if surface == "HANDOVER.md" and 0 <= age < RECORD_GRACE:
+        if surface in HANDOVERS and 0 <= age < RECORD_GRACE:
             work = {k for k in work if not RECORD.match(k)}
         return "stale" if work else "quiet"
     finally:

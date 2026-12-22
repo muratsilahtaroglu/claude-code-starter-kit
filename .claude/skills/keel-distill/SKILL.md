@@ -5,14 +5,17 @@ description: Consolidate project memory — rotate old HANDOVER blocks to the ar
 
 # /keel-distill — the memory consolidation ritual ("sleep" for the project)
 
-Run when `HANDOVER.md` exceeds **3 session blocks / ~150 lines**, when `LESSONS.md` exceeds **~250** or
-`TASKS.md` **~100 lines**, or when any of them is over its **KB** cap (one long line can overflow a file
-that is green on lines — the SessionStart hook warns on all of these), or every ~5 sessions as hygiene —
+Run when `HANDOVER.md`, `LESSONS.md` or `TASKS.md` is over its cap in blocks, lines or **KB** (one long line can
+overflow a file that is green on lines). The caps are in `.claude/keel-caps`, their defaults in
+`.claude/keel-caps.example`; the SessionStart hook warns on all of them. Or run it every ~5 sessions as hygiene —
 that cadence is yours to keep, the hook only detects cap overflows. Memory that is written but never
 reviewed degrades the project — consolidation is what keeps it useful (rules.md §9).
 
 Propose the full plan, get user approval, then apply. Never lossy-delete.
 (File-TREE clutter — stray scripts, logs, dead code — is not this ritual's job: that is `/keel-tidy`, §3.10.)
+
+**`HANDOVER.local.md` at the root?** Then it is this repo's session record: rotate ITS blocks, to
+`docs/handover-archive.local.md`, and leave `HANDOVER.md` alone (a shipped template — docs/memory-files.md).
 
 ## 1. Rotate HANDOVER blocks (oldest first, until ≤2 blocks AND under the line cap AND the KB cap)
 For each block being rotated, triage by criticality — **content-aware, not age-blind**:
@@ -159,11 +162,10 @@ live work, and "what is @X still carrying?" becomes a directory listing again.
   Convert only the lines this run already rewrites/merges/rotates (gradual, no bulk-translation pass:
   a mass rewrite risks meaning loss and buries the real diff) — quoted user wording stays as-is.
 - Stale cap HEADERS in the memory files themselves (e.g. a LESSONS.md header still quoting an old
-  "~100"): correct to the current thresholds below — headers are prose, the SessionStart hook is the
+  "~100"): replace it with `cap: .claude/keel-caps` — headers are prose, the SessionStart hook is the
   authority; they drift in adopted projects because `/keel-update` never touches PROTECTED memory files.
-- Cap check (solo defaults — the project's `.claude/keel-caps` overrides them, rules §10.40):
-  `HANDOVER.md` ≤ ~150 lines, `LESSONS.md` ≤ ~250, `TASKS.md` ≤ ~100, `CLAUDE.md` ≤ ~200,
-  `rules.md` ≤ ~400 — of which the stock template is what `wc -l rules.md` says on a fresh clone,
+- Cap check: run `python3 .claude/keel-compact-check.py` (it reads `.claude/keel-caps` and prints every file
+  against its cap). `CLAUDE.md` stays under ~200 lines. Of the `rules.md` cap the stock template takes what `wc -l rules.md` says on a fresh clone,
   so the project's own rules get the REMAINDER (rule budget §10.38 — measure it, never copy a number;
   merge/retire/promote to a hook, don't just append). Every file also has a KB cap (`<FILE>_KB`).
 

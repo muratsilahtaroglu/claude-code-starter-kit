@@ -7,8 +7,8 @@
 #
 # Two walls, one owner check:
 #  - Edit|Write|NotebookEdit → GOVERNANCE files (the founder's strategy surfaces): PLAN.md · rules.md · rules-team.md ·
-#    CLAUDE.md · docs/architecture.md · docs/adr/** · .claude/{settings*.json,hooks,skills,agents,
-#    rules,project-owner}. Shared ritual surfaces (HANDOVER/LESSONS/TASKS, src/, tests/) are NEVER
+#    CLAUDE.md · docs/architecture.md · docs/adr/** · .claude/** except the session-state files
+#    listed at the match below. Shared ritual surfaces (HANDOVER/LESSONS/TASKS, src/, tests/) are NEVER
 #    guarded — a developer session must always be able to run the rituals.
 #  - Bash → `git push` targeting main/master (explicit refspec, or a bare push while checked out on
 #    it): main is OWNER-merged (rules.md §6) — developers push topic branches (on their fork when
@@ -37,7 +37,8 @@ print(json.load(sys.stdin)$1)" 2>/dev/null || true
 tool="$(field '.get("tool_name", "")')"
 
 deny() { # $1 = short reason (telemetry) · $2 = full message
-  echo "$(date '+%F %T') owner-guard BLOCK: $1 by @$me" >> "$DIR/.claude/ritual-log" 2>/dev/null || true
+  [ -n "${CLAUDE_PROJECT_DIR:-}" ] && \
+    echo "$(date '+%F %T') owner-guard BLOCK: $1 by @$me" >> "${CLAUDE_PROJECT_DIR}/.claude/ritual-log" 2>/dev/null || true
   echo "$2" >&2
   exit 2
 }
@@ -86,8 +87,13 @@ print(os.path.relpath(os.path.normpath(p), os.path.normpath(d)))" 2>/dev/null)"
 # Fail-open to the raw form if python3 is unavailable (same trade-off as the JSON reader above).
 [ -n "$rel" ] || rel="${fp#"$DIR"/}"
 
+# `.claude/` is guarded as a WHOLE, minus what a session writes about itself: a list of guarded names
+# missed every tool added later (team-addresses.py runs at each SessionStart and was open to anyone —
+# audit 2026-12-22). `worktrees/` holds whole checkouts, `plans/` and `agent-memory*/` are Claude Code's.
 case "$rel" in
-  PLAN.md|rules.md|rules-team.md|CLAUDE.md|docs/architecture.md|docs/adr/*|.claude/settings.json|.claude/settings.local.json|.claude/hooks/*|.claude/skills/*|.claude/agents/*|.claude/rules/*|.claude/project-owner|.claude/keel-caps)
+  .claude/ritual-log*|.claude/agent-team-sessions*|.claude/snapshots/*|.claude/compact-force|.claude/last-audit|.claude/lessons-backlog|.claude/tasks-backlog|.claude/.citation-gate-last|.claude/worktrees/*|.claude/plans/*|.claude/agent-memory/*|.claude/agent-memory-local/*)
+    exit 0 ;;
+  PLAN.md|rules.md|rules-team.md|CLAUDE.md|docs/architecture.md|docs/adr/*|.claude/*)
     deny "$rel" "BLOCKED by .claude/hooks/owner-guard.sh: '$rel' is a GOVERNANCE file — owner-only (owner: @$owner · you: @$me). Developers work their @-assigned TASKS items; plan/architecture/rules/ADR changes are PROPOSED to the owner (or land via a PR the owner reviews). Shared surfaces stay writable: HANDOVER/LESSONS/TASKS, src/, tests/." ;;
 esac
 exit 0

@@ -71,9 +71,10 @@ by name, when its address and identity have diverged.
 
 **Two machines, two VS Code builds = twins.** If the owner works one remote host from two clients
 on DIFFERENT VS Code versions, two VS Code servers stay alive and each resumes the same session
-ids — every identity shows 2–3 live windows. The SessionStart line marks which twin is ATTACHED
-(its server has a client) and which is DETACHED, with the `kill` command for the detached pids;
-the durable fix is version parity between the two clients (see steering "Addressing").
+ids — every identity shows 2–3 live windows. `make team-clean` prints the table: the process of a session
+id that started LAST is live, the older ones are LEFTOVER. The owner closes the leftover WINDOWS, which loses
+nothing (same session, one transcript). No `kill <pid>` is ever printed or written down: pids are recycled.
+The durable fix is version parity between the two clients (see steering "Addressing").
 
 ## 3. Adopt the charter
 Read `.claude/agents/team-<name>.md` and take it as this session's standing orders: mission, scope

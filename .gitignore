@@ -55,6 +55,9 @@ reports/tests/*/
 # Regenerated from .claude/ritual-log by /keel-stats — machine-local telemetry, not an artifact
 # (compact-gate already excludes it from its dirty-tree check; this keeps it out of git status).
 reports/ritual-stats.md
+# Other generated notes: `make context-cost` and /keel-pulse (re-run them, never commit them)
+reports/context-cost-*.md
+reports/pulse/
 
 # === Claude Code — commit settings.json/skills/hooks; ignore personal ===
 .claude/settings.local.json
@@ -66,6 +69,9 @@ reports/ritual-stats.md
 # pytest-benchmark's output dir — created empty by the plugin, never an artifact
 .benchmarks/
 CLAUDE.local.md
+# Session record of a repo whose HANDOVER.md is a shipped template (docs/memory-files.md)
+HANDOVER.local.md
+docs/handover-archive.local.md
 
 # === Research — commit findings.md; ignore raw/large downloads (rules.md §8) ===
 research/**/downloads/

@@ -13,7 +13,7 @@ SNAP="$DIR/.claude/snapshots"
 # but still fall through to the staleness warning below.
 if mkdir -p "$SNAP" 2>/dev/null; then
   ts=$(date +%Y%m%d-%H%M%S)
-  for f in HANDOVER.md LESSONS.md TASKS.md; do
+  for f in HANDOVER.md HANDOVER.local.md LESSONS.md TASKS.md; do
     [ -f "$DIR/$f" ] && cp "$DIR/$f" "$SNAP/${ts}-${f}" 2>/dev/null
   done
   # Prune: keep the 30 most recent SELF-GENERATED snapshots only (never touch user-dropped files).
@@ -40,6 +40,9 @@ surface="HANDOVER.md"
 if [ -n "$ag" ] && grep -q '^Role: worker' "$DIR/.claude/agents/team-${ag}.md" 2>/dev/null; then
   surface="reports/team/${ag}/board.md"
 fi
+# A repo whose HANDOVER.md is not its own (the kit itself: a shipped template) keeps the session block in a
+# git-ignored HANDOVER.local.md; where that file exists it is the surface (docs/memory-files.md).
+[ "$surface" = "HANDOVER.md" ] && [ -f "$DIR/HANDOVER.local.md" ] && surface="HANDOVER.local.md"
 # Judged against THIS session's baseline (session_tree.py, recorded at SessionStart): a team tree is
 # never clean, and "surface not dirty" read a surface COMMITTED minutes earlier as "untouched" (field:
 # HANDOVER committed 09:42, STALE-DISK at the 09:47 compact). No baseline → the old dirty-tree test.
@@ -49,7 +52,9 @@ if git -C "$DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     stale) stale=1 ;;
     quiet) ;;
     *) [ -n "$(git -C "$DIR" status --porcelain 2>/dev/null)" ] \
-         && [ -z "$(git -C "$DIR" status --porcelain -- "$surface" 2>/dev/null)" ] && stale=1 ;;
+         && [ -z "$(git -C "$DIR" status --porcelain -- "$surface" 2>/dev/null)" ] \
+         && ! { [ "$surface" = "HANDOVER.local.md" ] && [ -n "$(find "$DIR/$surface" -mmin -30 2>/dev/null)" ]; } \
+         && stale=1 ;;   # git cannot see an ignored surface: its mtime decides
   esac
   if [ "$stale" -eq 1 ]; then
     # DURABLE marker first: the systemMessage below dies with the context it warns, so an AUTO
@@ -57,8 +62,10 @@ if git -C "$DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     # block (field case: a fix committed at 07:41, auto-compact at 07:43, its WHY reached disk at
     # 07:53 only because a ritual happened to run). The SessionStart hook reads this line back.
     trig=$(printf '%s' "$payload" | grep -o '"trigger"[[:space:]]*:[[:space:]]*"[a-z]*"' | grep -o '[a-z]*"$' | tr -d '"')
-    echo "$(date '+%F %T') compact ${trig:-?} STALE-DISK${ag:+ @$ag}: session changed the tree, ${surface} untouched" >> "$DIR/.claude/ritual-log" 2>/dev/null || true
-    if [ "$surface" = "HANDOVER.md" ]; then
+    # Only under a real invocation: a hand-piped probe must not leave a false debt in the live log.
+    [ -n "${CLAUDE_PROJECT_DIR:-}" ] && \
+      echo "$(date '+%F %T') compact ${trig:-?} STALE-DISK${ag:+ @$ag}: session changed the tree, ${surface} untouched" >> "${CLAUDE_PROJECT_DIR}/.claude/ritual-log" 2>/dev/null || true
+    if [ "${surface#HANDOVER}" != "$surface" ]; then
       nxt="Next time run /keel-compact"
     else
       nxt="Next time write your board first — rituals are the orchestrator's (rules §10.42)"

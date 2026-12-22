@@ -36,7 +36,7 @@ INHERITED, HARD-WON, DO NOT SIMPLIFY:
   resolves it) but git rejects `..` inside a tree path, so every citation carrying `..` was
   reported as "on disk, not in HEAD" forever — an unfixable red.
 * The `done/` variant. `/keel-distill` moves a closed task's files into the author's `done/`, but
-  some citing files CANNOT be rewritten — `docs/handover-archive.md` is frozen verbatim by §1.4.
+  some citing files CANNOT be rewritten — `docs/handover-archive.md` is frozen verbatim by §9.33.
   So a citation resolves against its own path OR that path's `done/` sibling. ONE level, under the
   LAST directory component only: sprinkled deeper, the resolver would find a right-named file in
   the wrong place and call the citation sound, making the gate its own blind spot.

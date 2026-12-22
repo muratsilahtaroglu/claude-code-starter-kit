@@ -29,8 +29,8 @@ See **How to use** below. **Already have a project?** Don't `rm -rf .git` — se
 [Adopting into an existing project](#adopting-into-an-existing-project-brownfield).
 
 ### One distribution: the clone
-The kit ships as a **clone, not a plugin** — everything (17 `/keel-*` skills, the `researcher` ·
-`verifier` · `auditor` subagents, the memory/safety hooks, AND the parts a plugin structurally cannot
+The kit ships as a **clone, not a plugin** — everything (the `/keel-*` skills, the `researcher` ·
+`verifier` · `auditor` · `observer` subagents, the memory/safety hooks, AND the parts a plugin structurally cannot
 carry: `rules.md`, the `HANDOVER/LESSONS/TASKS/PLAN` memory files, `.claude/settings.json`
 permissions, `docs/`) comes with the repo you just cloned. A marketplace/plugin channel shipped
 through v0.8.22 and was retired in v0.8.23: it could only ever deliver the tooling half, it fired every hook **twice**
@@ -284,7 +284,7 @@ Rules alone can be ignored; Keel also wires the discipline into Claude Code's **
 
 ## Adopting into an existing project (brownfield)
 Keel isn't only for new projects — you can bring an **already-in-progress** project under its discipline.
-The kit is *overlaid, never dumped on top*: **non-destructive is the hard rule** (rules.md §0, Mode B).
+The kit is *overlaid, never dumped on top*: **non-destructive is the hard rule** (docs/bootstrap.md, Mode B).
 ```bash
 # clone the kit somewhere ELSE — never touch your project's .git
 git clone https://github.com/muratsilahtaroglu/claude-code-starter-kit.git /tmp/keel &&

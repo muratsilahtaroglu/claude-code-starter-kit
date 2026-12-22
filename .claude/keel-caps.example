@@ -13,7 +13,7 @@
 # HANDOVER_BLOCKS=3       # dated session blocks in HANDOVER.md
 # LESSONS=250             # lines in LESSONS.md
 # TASKS=100               # lines in TASKS.md
-# RULES=400               # lines in rules.md (the stock template uses most of it — measure: wc -l rules.md)
+# RULES=400               # lines in rules.md (the template takes its share — measure: wc -l rules.md)
 # REVIEW_DAYS=3           # days a `## Review` line may wait before it is named
 #
 # --- ritual cadence ---
