@@ -21,6 +21,8 @@
 # over ssh, and the words "git push" inside quotes or a heredoc that is data (shell_read.py reads the
 # command like a shell; `cd`, `-C` and the session's own directory are followed). Where the repo cannot be
 # known from the text (`git -C "$X"`, --git-dir) the push is neither held nor counted.
+# PreToolUse decides which repo it is and leaves a marker named after the call (`tool_use_id`, in the temp
+# dir); PostToolUse only looks for it, because its own `cwd` is the directory AFTER the command's `cd`.
 # KNOWN LIMITS: pushes started in parallel can all pass; after a hold the next push passes even if it is a
 # different one; the session's end is not visible here, so a last push then may need its second try.
 # Fails OPEN throughout: no python3, no log, odd payload, over 2 s → the push is allowed.
@@ -33,7 +35,7 @@ case "$payload" in *push*) ;; *) exit 0 ;; esac   # nearly every Bash call ends 
 # The program goes in as an argument and the payload on stdin: an environment variable would drop any
 # command over ~128 KB.
 IFS= read -r -d '' prog <<'PY' || true
-import json, os, re, signal, subprocess, sys, time
+import glob, hashlib, json, os, re, signal, subprocess, sys, tempfile, time
 
 root, hooks = sys.argv[1], sys.argv[2]
 if hasattr(signal, "SIGALRM"):
@@ -61,7 +63,18 @@ def is_ours(path):
     return repo(path) == ours if ours else os.path.realpath(path) == os.path.realpath(root)
 
 
-if not any(is_ours(p) for p in shell_read.push_dirs(cmd, d.get("cwd") or root)):
+# PostToolUse gets the directory AFTER the command's own `cd`, so it cannot work out where the push ran.
+# PreToolUse decides and leaves a marker named after the call; PostToolUse only looks for it.
+post = d.get("hook_event_name") == "PostToolUse"
+call = d.get("tool_use_id")
+marks = os.path.join(tempfile.gettempdir(), "keel-push-%s" % (os.getuid() if hasattr(os, "getuid") else "u"))
+mark = os.path.join(marks, hashlib.sha256(("%s\0%s" % (os.path.realpath(root), call)).encode("utf-8", "replace"))
+                    .hexdigest()[:32]) if call else ""
+if post and mark:
+    if not os.path.isfile(mark):
+        sys.exit(0)
+    os.unlink(mark)
+elif not any(is_ours(p) for p in shell_read.push_dirs(cmd, d.get("cwd") or root)):
     sys.exit(0)
 
 allowed = 1
@@ -93,7 +106,7 @@ def record(what):
         fh.write("%s %s%s\n" % (time.strftime("%F %T"), tag + " " if tag else "", what))
 
 
-if d.get("hook_event_name") == "PostToolUse":
+if post:
     r = d.get("tool_response")
     out = " ".join(str(v) for v in r.values()) if isinstance(r, dict) else str(r or "")
     if not re.search(r"\[(?:remote )?rejected\]|error: failed to push|^fatal:|\nfatal:|Everything up-to-date", out):
@@ -120,6 +133,12 @@ for line in lines:
 if done >= allowed and not held:
     record(key + " HELD")
     print("HOLD")
+elif mark:
+    os.makedirs(marks, mode=0o700, exist_ok=True)
+    for old in glob.glob(os.path.join(marks, "*")):     # a push refused at the prompt never reaches Post
+        if time.time() - os.path.getmtime(old) > 86400:
+            os.unlink(old)
+    open(mark, "w").close()
 PY
 msg="$(printf '%s' "$payload" | python3 -c "$prog" "$DIR" "$(dirname "$0")" 2>/dev/null)"
 [ "$msg" = "HOLD" ] || exit 0

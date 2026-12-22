@@ -6,224 +6,318 @@ WHY. The hooks used to match regexes against the raw TEXT. That fails both ways 
 message that mentions a forbidden command was blocked, while the same command one spelling away
 (`bash -euo pipefail -c '…'`, `/bin/bash -c`, `rm -rf '/'`) passed. Each new pattern added cases to both
 lists (review 2026-12-22: 25 new false alarms and ~20 escapes from four patterns). So the command is
-split into WORDS first — quotes, comments, heredocs, substitutions, pipes — and the rules look at the
-command that actually runs and at its arguments. Quoted text is an argument, never a command.
+PARSED first — quotes, comments, heredocs, `$(…)`, `${…}`, `((…))`, `(…)`, `{…}`, pipes, each read to its own
+end — and the rules look at the command that actually runs, its arguments and where its stdin comes from.
+Nothing is skipped by searching for a closing character: a `don't` in a heredoc inside `$(…)` once hid
+the push that followed it.
 
-FOLLOWED: `sh -c '…'` in any option order, `eval`, `$(…)`, backticks, `<(…)`, a heredoc or here-string fed
-to a shell, `find -exec`, `ssh host '…'`, `su -c`, wrappers (sudo, env, timeout, xargs, nice …), if/while/{ }/!.
+FOLLOWED: `sh -c '…'` in any option order, a script on a shell's stdin (heredoc, here-string, `cat <<EOF |`,
+`echo '…' |`, `-s`, /dev/stdin), `eval`, `trap`, `source`, `$(…)`, backticks, `<(…)`, `find -exec`, `ssh host '…'`,
+`su`, `sudo -i`, wrappers (sudo, env, timeout, xargs, nice, flock, uv run …), if/while/{ }/( )/!, functions.
 NOT FOLLOWED, stated: a variable holding the command, an alias, a script file that is written and then
-run, substitutions inside a heredoc that is data, `docker run … sh -c` (it deletes in a container).
+run, substitutions inside a heredoc that is data, `docker run … sh -c` (it deletes in a container),
+brace expansion.
 
 This is a guard against accidents, not a sandbox. Stdlib only. The caller sets a time budget and falls
-back to its old patterns if this module is missing, raises or is too slow. API: `danger(command)` -> reason
-or "", `push_dirs(command, cwd)` -> directories of the `git push`es that would really run here.
+back to its old patterns if this module is missing, raises (nesting over MAX_NEST does) or is too slow.
+API: `danger(command)` -> reason or "", `push_dirs(command, cwd)` -> directories of the `git push`es that
+would really run on this machine.
 """
 import os
 import re
 
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 FETCH = {"curl", "wget"}
-RUNNERS = {"docker", "podman", "docker-compose", "kubectl", "oc", "ssh", "chroot", "su", "nsenter", "lxc"}
-MAX_DEPTH = 5
+CONTAINERS = {"docker", "podman", "docker-compose", "kubectl", "oc", "chroot", "nsenter", "lxc"}
+STDIN_FILES = {"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
+MAX_CODE = 6        # scripts handed to shells inside scripts handed to shells …
+MAX_NEST = 60       # brackets inside brackets; deeper is not a command anybody wrote
 LIT = "\0"          # in Word.pat: a character that would be special unquoted, but is literal here
 
 _PLAIN = re.compile(r"[^\s'\"\\$`;&|()<>]+")
 _DQ_PLAIN = re.compile(r"[^\"\\$`]+")
+_BRACE_PLAIN = re.compile(r"[^'\"\\$`}]+")
 _SPECIAL = re.compile(r"[$*~\[?]")
 _GLOB = re.compile(r"[*~\[?]")
-_PAREN = re.compile(r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"|[()]", re.S)
-_ASSIGN = re.compile(r"[A-Za-z_]\w*\+?=")
-RESERVED = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "fi", "done", "esac"}
+_ASSIGN = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
+_REDIRECT = re.compile(r"&>>?|<<<|<<-?|<&|<>|<|>>|>&|>\||>")
+_RESERVED = {"if", "then", "else", "elif", "do", "while", "until", "!", "fi", "done", "esac", "}", "function"}
+
+
+class TooDeep(ValueError):
+    pass
 
 
 class Word(object):
     """text: the word after quote removal. pat: the same, with quoted specials replaced by LIT, so `*` in
-    pat is a real glob and `$HOME` a real expansion. subs: source of its $(…), `…` and <(…)."""
+    pat is a real glob and `$HOME` a real expansion; a substitution is one LIT. subs: the parsed commands
+    of its $(…), `…` and <(…)."""
     __slots__ = ("text", "pat", "subs")
 
-    def __init__(self, text, pat, subs):
-        self.text, self.pat, self.subs = text, pat, subs
+    def __init__(self, text, pat=None, subs=()):
+        self.text, self.pat, self.subs = text, text if pat is None else pat, list(subs)
 
 
 class Cmd(object):
-    __slots__ = ("words", "bodies", "subs", "piped")
+    """A simple command (words) or a group (its commands). bodies: its heredocs / here-strings, None if it
+    has none. subs: every substitution in it, redirect targets included."""
+    __slots__ = ("words", "group", "subshell", "bodies", "infile", "subs", "piped")
 
     def __init__(self, piped):
-        self.words, self.bodies, self.subs, self.piped = [], [], [], piped
+        self.words, self.group, self.subshell = [], None, False
+        self.bodies, self.infile, self.subs, self.piped = None, None, [], piped
+
+    def body(self, text):
+        self.bodies = (self.bodies or []) + [text]
 
 
-def _close_paren(s, i):
-    """Index just after the `)` matching an already consumed `(`; end of text if there is none."""
-    depth = 1
-    for m in _PAREN.finditer(s, i):
-        if m.group() == "(":
-            depth += 1
-        elif m.group() == ")":
-            depth -= 1
+class Parser(object):
+    def __init__(self, source):
+        self.s, self.n = source, len(source)
+        self.pending = []                            # heredocs announced, body not reached yet
+
+    # -- words ------------------------------------------------------------------------------------------
+    def arithmetic(self, i):
+        """`((` at i: the index after `))` if this is arithmetic, else None (nested subshells)."""
+        depth = 1
+        for m in re.compile(r"[()]").finditer(self.s, i + 2):
+            depth += 1 if m.group() == "(" else -1
             if not depth:
-                return m.end()
-    return len(s) + 1
+                return m.end() + 1 if self.s.startswith(")", m.end()) else None
+        return None
 
-
-def _close(s, i, ch):
-    """Index of the next unescaped `ch`, or end of text."""
-    while True:
-        j = s.find(ch, i)
-        if j < 0:
-            return len(s)
-        k = j
-        while k > i and s[k - 1] == "\\":
-            k -= 1
-        if (j - k) % 2 == 0:
-            return j
-        i = j + 1
-
-
-def _word(s, i):
-    """Read one word starting at i -> (Word, next index)."""
-    n, text, pat, subs = len(s), [], [], []
-
-    def dollar(i, quoted):
-        """`$…` or a backtick at i. Returns the next index."""
+    def dollar(self, i, text, pat, subs, nest, quoted):
+        """`$…` or a backtick at i; appends to text/pat/subs, returns the next index."""
+        s = self.s
         if s[i] == "`":
-            j = _close(s, i + 1, "`")
-            subs.append(re.sub(r"\\([`\\$])", r"\1", s[i + 1:j]))
-            text.append(s[i:j + 1])
-            pat.append(LIT)
-            return j + 1
-        if s.startswith("$(", i):
-            j = _close_paren(s, i + 2)
-            if not s.startswith("$((", i):
-                subs.append(s[i + 2:j - 1])
-            text.append(s[i:j])
-            pat.append(LIT)
-            return j
-        if s.startswith("${", i):
-            j = s.find("}", i)
-            j = n if j < 0 else j + 1
-            text.append(s[i:j])
-            pat.append(s[i:j])
-            return j
-        text.append("$")
-        pat.append("$")
-        return i + 1
-
-    while i < n:
-        c = s[i]
-        m = _PLAIN.match(s, i)
-        if m:
-            text.append(m.group())
-            pat.append(m.group())
-            i = m.end()
-        elif c == "\\":
-            if s.startswith("\\\n", i):
-                i += 2
-                continue
-            ch = s[i + 1:i + 2]
-            text.append(ch)
-            pat.append(_SPECIAL.sub(LIT, ch))
-            i += 2
-        elif c == "'" or s.startswith("$'", i):
-            i += 1 if c == "'" else 2
-            j = _close(s, i, "'") if c == "$" else s.find("'", i)
-            j = n if j < 0 else j
-            text.append(s[i:j])
-            pat.append(_SPECIAL.sub(LIT, s[i:j]))
-            i = j + 1
-        elif c == '"' or s.startswith('$"', i):
-            i += 1 if c == '"' else 2
-            while i < n and s[i] != '"':
-                m = _DQ_PLAIN.match(s, i)
-                if m:
-                    text.append(m.group())
-                    pat.append(_GLOB.sub(LIT, m.group()))
-                    i = m.end()
-                elif s[i] == "\\":
-                    ch = s[i + 1:i + 2]
-                    if ch != "\n":
-                        text.append(ch if ch in '$`"\\' else "\\" + ch)
-                        pat.append(LIT if ch in "$`" else _GLOB.sub(LIT, ch))
-                    i += 2
-                else:
-                    i = dollar(i, True)
-            i += 1
-        elif c in "$`":
-            i = dollar(i, False)
+            j = i + 1
+            while j < self.n and s[j] != "`":
+                j += 2 if s[j] == "\\" else 1
+            subs.append(Parser(re.sub(r"\\([`\\$])", r"\1", s[i + 1:j])).script(0, "", nest + 1)[0])
+            end = min(j + 1, self.n)
+        elif s.startswith("$((", i) and self.arithmetic(i + 1):
+            end = self.arithmetic(i + 1)
+        elif s.startswith("$(", i):
+            cmds, end = self.script(i + 2, ")", nest + 1)
+            subs.append(cmds)
+        elif s.startswith("${", i):
+            end = self.brace(i + 2, subs, nest + 1, quoted)
+            text.append(s[i:end])
+            pat.append(s[i:end])
+            return end
         else:
-            break
-    return Word("".join(text), "".join(pat), subs), i
+            text.append("$")
+            pat.append("$")
+            return i + 1
+        text.append(s[i:end])
+        pat.append(LIT)
+        return end
 
-
-def parse(s):
-    """-> [Cmd]: the simple commands of one script, in order, without following anything inside them."""
-    out, i, n = [], 0, len(s)
-    sep, cur, expect, pending = ";", None, None, []
-
-    def end(op):
-        nonlocal cur, sep
-        if cur is not None:
-            out.append(cur)
-            cur = None
-        elif op == "\n" and sep in ("|", "&&"):
-            return                                   # `curl x |⏎ sh`: the pipe goes on
-        sep = op
-
-    while i < n:
-        c = s[i]
-        if c != "\n" and c.isspace():
-            i += 1
-        elif s.startswith("\\\n", i):
-            i += 2
-        elif c == "\n":
-            end("\n")
-            i += 1
-            for cmd, delim, dash in pending:
-                body = []
-                while i < n:
-                    j = s.find("\n", i)
-                    j = n if j < 0 else j
-                    line, i = s[i:j], j + 1
-                    if (line.lstrip("\t") if dash else line).rstrip() == delim:
-                        break
-                    body.append(line)
-                cmd.bodies.append("\n".join(body))
-            pending = []
-        elif c == "#":
-            j = s.find("\n", i)
-            i = n if j < 0 else j
-        elif c in ";()" or (c in "&|" and not s.startswith("&>", i)):
-            op = "|" if s.startswith("|&", i) or (c == "|" and not s.startswith("||", i)) else \
-                 "&&" if s[i:i + 2] in ("&&", "||") else ";"
-            i += 2 if s[i:i + 2] in ("&&", "||", "|&", ";;") else 1
-            end(op)
-            expect = None
-        else:
-            if cur is None:
-                cur = Cmd(sep == "|")
-            if s.startswith(("<(", ">("), i):
-                j = _close_paren(s, i + 2)
-                w = Word(s[i:j], LIT, [s[i + 2:j - 1]])
-                i = j
-            elif c in "<>&":
-                m = re.compile(r"&>>?|<<<|<<-?|<&|<>|<|>>|>&|>\||>").match(s, i)
+    def brace(self, i, subs, nest, quoted):
+        """After `${`: the index after its `}`. Quotes and nested expansions inside it are read."""
+        if nest > MAX_NEST:
+            raise TooDeep()
+        s, sink = self.s, []
+        while i < self.n and s[i] != "}":
+            m = _BRACE_PLAIN.match(s, i)
+            if m:
                 i = m.end()
-                expect = m.group()
-                continue
+            elif s[i] == "\\":
+                i += 2
+            elif s[i] == "'":
+                j = -1 if quoted else s.find("'", i + 1)
+                i = i + 1 if quoted else (self.n if j < 0 else j + 1)
+            elif s[i] == '"':
+                i = self.double(i + 1, sink, sink, subs, nest)
             else:
-                w, i = _word(s, i)
-                if w.text.isdigit() and s[i:i + 1] in ("<", ">") and s[i:i + 2] not in ("<(", ">("):
-                    continue                         # `2>`: a file descriptor, not an argument
-            cur.subs.extend(w.subs)
-            if expect in ("<<", "<<-"):
-                pending.append((cur, w.text, expect == "<<-"))
-            elif expect == "<<<":
-                cur.bodies.append(w.text)
-            elif expect is None:
-                cur.words.append(w)
-            expect = None
-    end(";")
-    return out
+                i = self.dollar(i, sink, sink, subs, nest, quoted)
+        return min(i + 1, self.n)
 
+    def double(self, i, text, pat, subs, nest):
+        s = self.s
+        while i < self.n and s[i] != '"':
+            m = _DQ_PLAIN.match(s, i)
+            if m:
+                text.append(m.group())
+                pat.append(_GLOB.sub(LIT, m.group()))
+                i = m.end()
+            elif s[i] == "\\":
+                ch = s[i + 1:i + 2]
+                if ch != "\n":
+                    text.append(ch if ch in '$`"\\' else "\\" + ch)
+                    pat.append(LIT if ch in "$`" else _GLOB.sub(LIT, ch))
+                i += 2
+            else:
+                i = self.dollar(i, text, pat, subs, nest, True)
+        return min(i + 1, self.n)
+
+    def word(self, i, nest):
+        s, text, pat, subs = self.s, [], [], []
+        while i < self.n:
+            c = s[i]
+            m = _PLAIN.match(s, i)
+            if m:
+                text.append(m.group())
+                pat.append(m.group())
+                i = m.end()
+            elif c == "\\":
+                if not s.startswith("\\\n", i):
+                    text.append(s[i + 1:i + 2])
+                    pat.append(_SPECIAL.sub(LIT, s[i + 1:i + 2]))
+                i += 2
+            elif c == "'" or s.startswith("$'", i):
+                k = i + 1 if c == "'" else i + 2
+                j = k
+                while j < self.n and s[j] != "'":
+                    if c == "'":
+                        j = s.find("'", j)
+                        j = self.n if j < 0 else j
+                        break
+                    j += 2 if s[j] == "\\" else 1
+                text.append(s[k:j])
+                pat.append(_SPECIAL.sub(LIT, s[k:j]))
+                i = j + 1
+            elif c == '"' or s.startswith('$"', i):
+                i = self.double(i + (1 if c == '"' else 2), text, pat, subs, nest)
+            elif c in "$`":
+                i = self.dollar(i, text, pat, subs, nest, False)
+            else:
+                break
+        return Word("".join(text), "".join(pat), subs), min(i, self.n)
+
+    # -- commands ---------------------------------------------------------------------------------------
+    def heredocs(self, i, nested):
+        """The bodies that start on the line at i, in order. Returns the index after the last one."""
+        pending, self.pending = self.pending, []
+        for cmd, delim, dash in pending:
+            body = []
+            while i < self.n:
+                j = self.s.find("\n", i)
+                j = self.n if j < 0 else j
+                line = self.s[i:j]
+                line = line.lstrip("\t") if dash else line
+                if line.rstrip() == delim:
+                    i = j + 1
+                    break
+                if nested and delim and line.startswith(delim) and line[len(delim):].lstrip()[:1] == ")":
+                    i = j - len(line) + len(delim)   # `EOF)`: bash ends the body here too
+                    break
+                body.append(line)
+                i = j + 1
+            cmd.body("\n".join(body))
+        return min(i, self.n)
+
+    def script(self, i, stop, nest):
+        """Commands from i up to `stop` (")", "}" or "" for the end) -> ([Cmd], index after it)."""
+        if nest > MAX_NEST:
+            raise TooDeep()
+        s, n, out = self.s, self.n, []
+        sep, cur, expect, cases = ";", None, None, 0
+
+        def end(op):
+            nonlocal cur, sep, expect
+            expect = None
+            if cur is not None:
+                out.append(cur)
+                cur = None
+            elif op == "\n" and sep in ("|", "&&"):
+                return                               # `curl x |⏎ sh`: the pipe goes on
+            sep = op
+
+        while i < n:
+            c = s[i]
+            if c != "\n" and c.isspace():
+                i += 1
+            elif s.startswith("\\\n", i):
+                i += 2
+            elif c == "\n":
+                end("\n")
+                i = self.heredocs(i + 1, nest > 0)
+            elif c == "#":
+                j = s.find("\n", i)
+                i = n if j < 0 else j
+            elif c == ")":
+                if cases:                            # `curl|sh)`: a pattern, not commands
+                    if cur is not None and cur.piped:
+                        while out and out[-1].piped:
+                            out.pop()
+                        del out[-1:]
+                    cur = None
+                    end(";")
+                    i += 1
+                    continue
+                end(";")
+                if stop == ")":
+                    return out, i + 1
+                if stop:
+                    return out, i                    # an unclosed `{` inside `( … )`
+                i += 1
+            elif c == "(":
+                if cur is None:
+                    j = self.arithmetic(i) if s.startswith("((", i) else None
+                    cur = Cmd(sep == "|")
+                    if j:
+                        i, cur.group = j, []
+                    else:
+                        cur.group, i = self.script(i + 1, ")", nest + 1)
+                        cur.subshell = True
+                elif cur.words and _ASSIGN.match(cur.words[-1].text) and s[i - 1] == "=":
+                    cmds, i = self.script(i + 1, ")", nest + 1)      # an array: words, not commands
+                    cur.subs.extend(x for k in cmds for x in k.subs)
+                elif re.compile(r"\(\s*\)").match(s, i):   # `name ()`: the body that follows is read as code
+                    cur, sep, i = None, ";", s.index(")", i) + 1
+                else:                                # an extglob `!(a|b)` or a `[[ … ]]` pattern: not commands
+                    i = self.script(i + 1, ")", nest + 1)[1]
+            elif c == ";" or (c in "&|" and not s.startswith("&>", i)):
+                two = s[i:i + 2]
+                end("|" if two == "|&" or (c == "|" and two != "||") else "&&" if two in ("&&", "||") else ";")
+                i += 2 if two in ("&&", "||", "|&", ";;", ";&") else 1
+            else:
+                if cur is None:
+                    cur = Cmd(sep == "|")
+                if s.startswith(("<(", ">("), i):
+                    cmds, j = self.script(i + 2, ")", nest + 1)
+                    w, i = Word(s[i:j], LIT, [cmds]), j
+                elif c in "<>&":
+                    m = _REDIRECT.match(s, i)
+                    i, expect = m.end(), m.group()
+                    continue
+                else:
+                    w, i = self.word(i, nest)
+                    if w.text.isdigit() and s[i:i + 1] in ("<", ">") and s[i:i + 2] not in ("<(", ">("):
+                        continue                     # `2>`: a file descriptor, not an argument
+                cur.subs.extend(w.subs)
+                if expect in ("<<", "<<-"):
+                    self.pending.append((cur, w.text, expect == "<<-"))
+                elif expect == "<<<":
+                    cur.body(w.text)
+                elif expect == "<":
+                    cur.infile = w
+                elif expect is None and cur.group is None:
+                    first = all(x.pat in _RESERVED for x in cur.words)
+                    if first and w.pat == "}" and stop == "}":
+                        cur = None
+                        return out, i
+                    if first and w.pat == "{":
+                        cur.words = []
+                        cur.group, i = self.script(i, "}", nest + 1)
+                        continue
+                    if first and w.pat in ("case", "esac"):
+                        cases = max(0, cases + (1 if w.pat == "case" else -1))
+                    cur.words.append(w)
+                expect = None
+        for cmd, _, _ in self.pending:               # the text ended before the body: it is empty
+            cmd.body("")
+        self.pending = []
+        end(";")
+        return out, n
+
+
+def parse(source):
+    return Parser(source).script(0, "", 0)[0]
+
+
+# --- from words to what runs ---------------------------------------------------------------------------
 
 # wrapper -> (short options that take a value, long ones that do, positional arguments before the command)
 _WRAP = {
@@ -232,7 +326,7 @@ _WRAP = {
     "setsid": ("", set(), 0), "command": ("", set(), 0), "builtin": ("", set(), 0),
     "time": ("fo", {"format", "output"}, 0), "exec": ("a", set(), 0), "nice": ("n", {"adjustment"}, 0),
     "ionice": ("cnp", {"class", "classdata"}, 0), "timeout": ("ks", {"kill-after", "signal"}, 1),
-    "stdbuf": ("ioe", {"input", "output", "error"}, 0),
+    "stdbuf": ("ioe", {"input", "output", "error"}, 0), "flock": ("wE", {"timeout"}, 1),
     "xargs": ("nPILsEda", {"max-args", "max-procs", "replace", "delimiter", "arg-file"}, 0),
 }
 
@@ -259,120 +353,240 @@ def _name(word):
     return word.text.rsplit("/", 1)[-1]
 
 
+def _joined(words):
+    """Arguments glued into one script, as `eval`, `ssh` and `sudo -i` do."""
+    return Word(" ".join(w.text for w in words), " ".join(w.pat for w in words), [x for w in words for x in w.subs])
+
+
 def unwrap(words):
-    """-> (argv that really runs, [VAR=value words before it])."""
-    i, env = 0, []
+    """-> (argv that really runs, [VAR=value words before it], does xargs take its stdin?)."""
+    i, env, xargs = 0, [], False
     while i < len(words):
-        t = words[i].text
-        if t in RESERVED:
+        t, name = words[i].text, _name(words[i])
+        if words[i].pat in _RESERVED:
             i += 1
         elif _ASSIGN.match(t):
             env.append(t)
             i += 1
-        elif _name(words[i]) in _WRAP:
-            name = _name(words[i])
+        elif name in ("uv", "poetry", "pipenv") and i + 1 < len(words) and words[i + 1].text == "run":
+            i = _skip_options(words, i + 2, "p", {"with", "python", "directory", "project"})
+        elif name in _WRAP:
             if name == "command" and i + 1 < len(words) and words[i + 1].text in ("-v", "-V"):
-                return [], env                       # `command -v rm`: a lookup
+                return [], env, xargs                # `command -v rm`: a lookup
             short, long_, extra = _WRAP[name]
-            i = _skip_options(words, i + 1, short, long_)
+            start = i + 1
+            i = _skip_options(words, start, short, long_)
+            if name == "sudo" and any(w.text in ("--login", "--shell") or re.match(r"-[A-Zbknsi]*[is]", w.text)
+                                      for w in words[start:i]):
+                rest = words[i:]                     # a login shell: runs its arguments, or its stdin
+                return [Word("sh")] + ([Word("-c"), _joined(rest)] if rest else []), env, xargs
             while name == "env" and i < len(words) and _ASSIGN.match(words[i].text):
                 env.append(words[i].text)
                 i += 1
             i += extra
+            if name == "flock" and i < len(words) and words[i].text in ("-c", "--command"):
+                return [Word("sh")] + words[i:], env, xargs
+            xargs = xargs or name == "xargs"
         else:
             break
-    return words[i:], env
+    return words[i:], env, xargs
 
 
-def _shell_code(argv):
-    """argv of a shell -> (its `-c` script or script-file Word, is it a `-c` script)."""
-    i, dash_c = 1, False
+def _shell_script(argv):
+    """argv of a shell -> (`-c` script Word or None, script file Word or None, does it read stdin?)."""
+    i, dash_c, dash_s = 1, False, False
     while i < len(argv):
         t = argv[i].text
-        if t == "--" or len(t) < 2 or t[0] not in "-+":
-            i += t == "--"
+        if t in ("-", "--"):
+            i += 1
+            break
+        if len(t) < 2 or t[0] not in "-+":
             break
         i += 1
         if t.startswith("--"):
             i += t in ("--rcfile", "--init-file")
         else:
             dash_c = dash_c or (t[0] == "-" and "c" in t)
+            dash_s = dash_s or (t[0] == "-" and "s" in t)
             i += t[-1] in "oO"                       # `-euo pipefail`
-    return (argv[i] if i < len(argv) else None), dash_c
+    word = argv[i] if i < len(argv) else None
+    if dash_c:
+        return word, None, False
+    if dash_s or word is None or word.text in STDIN_FILES:
+        return None, None, True
+    return None, word, False
 
 
-def _fetches(source):
-    for cmd in parse(source):
+def _fetches(cmds):
+    for cmd in cmds:
+        if cmd.group is not None:
+            if _fetches(cmd.group):
+                return True
+            continue
         argv = unwrap(cmd.words)[0]
         if argv and _name(argv[0]) in FETCH:
             return True
     return False
 
 
+def _is_fetched_text(word):
+    """Does the word BEGIN with a substitution that downloads (`"$(curl …)"`)? As a program that runs
+    the download; `"echo $(curl …)"` only uses it as a value."""
+    return word.pat.startswith(LIT) and any(_fetches(x) for x in word.subs)
+
+
+class Stdin(object):
+    """What a command would read: text known from the command line, and whether a download is in it."""
+    __slots__ = ("texts", "fetched")
+
+    def __init__(self, texts=(), fetched=False):
+        self.texts, self.fetched = list(texts), fetched
+
+
+NOTHING = Stdin()
+
+
 class Run(object):
-    """One command that runs. fetched: its stdin comes from curl/wget. runs_fetch: it executes a
-    substitution that downloads (`bash -c "$(curl …)"`). remote: it runs on another host/container."""
-    __slots__ = ("argv", "env", "name", "fetched", "runs_fetch", "remote")
+    """One command that runs. stdin: see Stdin. fetched_program: it executes a download. remote: on another
+    host or in a container. cwd: its directory, None if unknown."""
+    __slots__ = ("argv", "env", "name", "stdin", "fetched_program", "remote", "cwd")
 
-    def __init__(self, argv, env, fetched, runs_fetch, remote):
-        self.argv, self.env, self.name = argv, env, _name(argv[0])
-        self.fetched, self.runs_fetch, self.remote = fetched, runs_fetch, remote
+    def __init__(self, argv, env, stdin, remote, cwd):
+        self.argv, self.env, self.name, self.stdin = argv, env, _name(argv[0]), stdin
+        self.fetched_program, self.remote, self.cwd = _is_fetched_text(argv[0]), remote, cwd
 
 
-def runs(source, depth=MAX_DEPTH, remote=False):
-    """Yield every Run of a script, following the scripts it hands to other shells."""
-    fetched = False
-    for cmd in parse(source):
-        argv, env = unwrap(cmd.words)
-        if depth > 0:
+class Walk(object):
+    def __init__(self, cwd=None):
+        self.cwd, self.old = cwd, None
+
+    def go(self, word):
+        """cd: follow it, or forget where we are."""
+        old, self.old = self.old, self.cwd
+        if word is None:
+            self.cwd = os.path.expanduser("~")
+        elif word.text == "-":
+            self.cwd = old
+        elif self.cwd is None and not word.text.startswith(("/", "~")):
+            pass
+        else:
+            self.cwd = join(self.cwd, word)
+
+    def commands(self, cmds, stdin=NOTHING, depth=MAX_CODE, remote=False):
+        """Yield every Run of these commands, in order."""
+        out = NOTHING                                # what the last command writes into a pipe
+        for cmd in cmds:
             for sub in cmd.subs:
-                for r in runs(sub, depth - 1, remote):
+                for r in self.apart(sub, NOTHING, depth, remote):
                     yield r
+            feed = Stdin(cmd.bodies) if cmd.bodies is not None else \
+                Stdin((), any(_fetches(x) for x in cmd.infile.subs)) if cmd.infile is not None else \
+                out if cmd.piped else stdin
+            if cmd.group is not None:
+                walk = self.apart if cmd.subshell or cmd.piped else self.commands
+                for r in walk(cmd.group, feed, depth, remote):
+                    yield r
+                out = Stdin((), feed.fetched or _fetches(cmd.group))
+                continue
+            for r in self.command(cmd.words, feed, depth, remote):
+                yield r
+            out = self.output(cmd.words, feed)
+
+    def apart(self, cmds, stdin, depth, remote):
+        """A subshell: its `cd` does not survive it."""
+        cwd, old = self.cwd, self.old
+        for r in self.commands(cmds, stdin, depth, remote):
+            yield r
+        self.cwd, self.old = cwd, old
+
+    @staticmethod
+    def output(words, feed):
+        argv = unwrap(words)[0]
+        name = _name(argv[0]) if argv else ""
+        args = [w for w in argv[1:] if w.text[:1] != "-"]
+        subs = any(_fetches(x) for w in args for x in w.subs)
+        if name in ("echo", "printf"):
+            return Stdin([_joined(args).text], subs)
+        if name in ("cat", "tee"):
+            return Stdin(feed.texts if name == "tee" or not args else (), feed.fetched or subs)
+        return Stdin((), feed.fetched or name in FETCH)
+
+    def command(self, words, stdin, depth, remote):
+        argv, env, xargs = unwrap(words)
         if not argv:
-            continue
-        fetched = fetched and cmd.piped
-        name, code, runs_fetch, away = _name(argv[0]), [], False, remote
-        if name in SHELLS:
-            word, dash_c = _shell_code(argv)
-            runs_fetch = word is not None and any(_fetches(x) for x in word.subs)
-            if word is not None and dash_c:
-                code.append(word.text)
-            elif word is None or word.text == "-":
-                code += cmd.bodies
-        elif name == "eval":
-            code.append(" ".join(w.text for w in argv[1:]))
-            runs_fetch = any(_fetches(x) for w in argv[1:] for x in w.subs)
-        elif name in (".", "source"):
-            runs_fetch = any(_fetches(x) for w in argv[1:2] for x in w.subs)
-        elif name == "su":
-            for a, b in zip(argv[1:], argv[2:]):
-                if a.text in ("-c", "--command"):
-                    code.append(b.text)
+            return
+        if xargs:
+            stdin = NOTHING                          # xargs turns its input into arguments
+        run = Run(argv, env, stdin, remote, self.cwd)
+        name, code, away, feed = run.name, [], remote, NOTHING
+        if name in SHELLS or name == "su":
+            script, file_, reads = _shell_script(argv) if name in SHELLS else self.su(argv)
+            if script is not None:
+                code, feed = [script.text], stdin
+                run.fetched_program = _is_fetched_text(script)
+            elif reads:
+                code, run.fetched_program = stdin.texts, stdin.fetched
+            elif file_ is not None:
+                run.fetched_program = _is_fetched_text(file_)
+        elif name in ("eval", "trap"):
+            word = _joined(argv[1:] if name == "eval" else argv[1:2])
+            code, run.fetched_program = [word.text], _is_fetched_text(word)
+        elif name in (".", "source") and len(argv) > 1:
+            reads = argv[1].text in STDIN_FILES
+            code = stdin.texts if reads else []
+            run.fetched_program = stdin.fetched if reads else _is_fetched_text(argv[1])
         elif name == "ssh":
-            away, k = True, _skip_options(argv, 1, "bcDEeFIiJLlmOopQRSWw", set())
-            code.append(" ".join(w.text for w in argv[k + 1:]))
-        elif name == "find":
-            for k, w in enumerate(argv):
-                if w.text in ("-exec", "-execdir", "-ok", "-okdir"):
-                    sub_argv, sub_env = unwrap(argv[k + 1:])
-                    if sub_argv:
-                        stop = [j for j, x in enumerate(sub_argv) if x.text in (";", "+")]
-                        yield Run(sub_argv[:stop[0]] if stop and stop[0] else sub_argv, sub_env, False, False, remote)
-        if name in RUNNERS and cmd.bodies:
-            away = away or name != "su"
-            if name == "ssh" and len(argv) < 3 or any(_name(w) in SHELLS for w in argv[1:]):
-                code += cmd.bodies
-        yield Run(argv, env, fetched, runs_fetch, remote)
-        if depth > 0:
-            for text in code:
-                for r in runs(text, depth - 1, away):
-                    yield r
-        fetched = fetched or name in FETCH
+            k = _skip_options(argv, 1, "bcDEeFIiJLlmOopQRSWw", set()) + 1
+            away = True
+            code, feed = ([_joined(argv[k:]).text], stdin) if argv[k:] else (stdin.texts, NOTHING)
+        elif name in CONTAINERS:
+            k = next((k for k, w in enumerate(argv) if k and _name(w) in SHELLS), None)
+            if k is not None and _shell_script(argv[k:])[2]:
+                away, code = True, stdin.texts
+        yield run
+        if name in ("cd", "pushd", "popd"):
+            args = [w for w in argv[1:] if w.text == "-" or w.text[:1] != "-"]
+            self.go(Word("-") if name == "popd" else args[0] if args else None)
+        if depth <= 0:
+            return
+        if name == "find":
+            k = 0
+            while k < len(argv):
+                if argv[k].text in ("-exec", "-execdir", "-ok", "-okdir"):
+                    j = k + 1
+                    while j < len(argv) and argv[j].text not in (";", "+"):
+                        j += 1
+                    for r in self.command(argv[k + 1:j], NOTHING, depth - 1, remote):
+                        yield r
+                    k = j
+                k += 1
+        for text in code:
+            walk = self.commands if name == "eval" else self.apart
+            for r in walk(parse(text), feed, depth - 1, away):
+                yield r
+
+    @staticmethod
+    def su(argv):
+        for k, w in enumerate(argv[1:], 1):
+            if w.text in ("-c", "--command") and k + 1 < len(argv):
+                return argv[k + 1], None, False
+            if w.text.startswith("--command="):
+                return Word(w.text[10:]), None, False
+        return None, None, True
 
 
-# --- the rules ---------------------------------------------------------------------------------------
+def join(base, word):
+    """base/word as a directory; None when it cannot be known from the text."""
+    if LIT in word.pat or "$" in word.pat or (base and len(base) > 4096):
+        return None
+    path = os.path.expanduser(word.text)
+    return os.path.normpath(os.path.join(base or "/", path)) if base or os.path.isabs(path) else None
 
-_RM_TARGET = re.compile(r"(?:/|~|\$HOME|\$\{HOME[^}]*\}|\.\.?|\*|\.\[!\.\]\*|\.\*)[/*]*(?:/\.)?/*$")
+
+# --- the rules -----------------------------------------------------------------------------------------
+
+_RM_TARGET = re.compile(r"(?:/|~|\$(?:HOME|PWD)|\$\{(?:HOME|PWD)[^}]*\}|(?:\.\./+)*\.\.?|\*|\.\[!\.\]\*|\.\*)"
+                        r"[/*]*(?:/\.)?/*$")
 _INTERPRETER = re.compile(r"(?:python[\d.]*|perl|ruby|node|php)$")
 
 
@@ -400,22 +614,21 @@ def _git(argv):
     return (argv[i].text if i < len(argv) else ""), argv[i + 1:], dirs, other
 
 
-def _reads_program_from_stdin(argv):
-    """An interpreter with no program on its command line runs what the pipe brings."""
-    name, i = _name(argv[0]), 1
-    stop = {"p": "cmVh", "n": "ephv", "r": "eh", "perl": "eEhv", "php": "rfhvim"}
-    letters = stop["perl"] if name == "perl" else stop["php"] if name == "php" else stop[name[0]]
-    while i < len(argv):
-        t = argv[i].text
-        if t == "-":
-            return True
-        if t[:1] != "-":
-            return False                             # a script file: the pipe is its DATA
-        if t in ("--version", "--help", "--eval", "--print", "--run") or \
-                (not t.startswith("--") and any(ch in letters for ch in t[1:])):
-            return False
-        i += 2 if t in ("-W", "-X", "--require", "-r") else 1
-    return True
+def _runs_download(r):
+    """An interpreter whose PROGRAM (not its data) is a download."""
+    i = 1
+    letters = {"perl": "eEhv", "php": "rfhvim"}.get(r.name) or {"p": "cmVh", "n": "ephv", "r": "eh"}[r.name[0]]
+    while i < len(r.argv):
+        w = r.argv[i]
+        if w.text in STDIN_FILES:
+            return r.stdin.fetched
+        if w.text[:1] != "-":
+            return _is_fetched_text(w)               # a script file: the pipe is its DATA
+        if w.text in ("--version", "--help", "--eval", "--print", "--run") or \
+                (not w.text.startswith("--") and any(ch in letters for ch in w.text[1:])):
+            return any(_is_fetched_text(x) for x in r.argv[i + 1:i + 2])
+        i += 2 if w.text in ("-W", "-X", "--require", "-r") else 1
+    return r.stdin.fetched
 
 
 def _secret_path(word):
@@ -423,7 +636,7 @@ def _secret_path(word):
     p = word.pat
     if p.startswith((":!", ":^", ":(exclude")):
         return ""                                    # an exclusion keeps it OUT
-    parts = [x for x in p.split("/") if x not in ("", ".")]
+    parts = [x for x in re.sub(r"^:(?:\([^)]*\)|/)", "", p).split("/") if x not in ("", ".")]
     if not parts:
         return ""
     base = parts[-1]
@@ -431,18 +644,18 @@ def _secret_path(word):
         return "env"
     if re.search(r"\.(?:example|sample|template)$", base) or base in ("README.md", ".gitkeep", ".gitignore"):
         return ""
-    if "secrets" in parts:
+    if parts[0] == "secrets":                        # the ROOT folder, as in settings.json: src/secrets/ is code
         return "secret"
-    if re.search(r"\.(?:pem|key|p12)$", base) and not {"fixtures", "testdata"} & set(parts):
+    if re.search(r"\.(?:pem|key|p12)$", base, re.I) and not {"fixtures", "testdata"} & set(parts):
         return "secret"
     return ""
 
 
 def danger(command):
     """-> the reason this command must not run, or ''. The first match wins."""
-    for r in runs(command):
-        opts, rest = _positional(r.argv[1:])
+    for r in Walk().commands(parse(command)):
         if r.name == "rm":
+            opts, rest = _positional(r.argv[1:])
             flag = any(o.text in ("--recursive", "--force") if o.text.startswith("--")
                        else set(o.text) & set("rRf") for o in opts)
             if flag and any(_RM_TARGET.match(w.pat) for w in rest):
@@ -465,36 +678,25 @@ def danger(command):
                 if "secret" in kinds:
                     return ("staging a secrets/ path or a key file (.pem/.key/.p12) — secrets must never be "
                             "committed (rules.md §5)")
-        if r.runs_fetch or (r.fetched and r.name in SHELLS):
-            return "piping remote content into a shell (supply-chain risk, docs/security.md)"
-        if r.fetched and _INTERPRETER.match(r.name) and _reads_program_from_stdin(r.argv):
+        elif _INTERPRETER.match(r.name) and _runs_download(r):
             return "piping remote content into an interpreter (supply-chain risk, docs/security.md)"
+        if r.fetched_program:
+            return "piping remote content into a shell (supply-chain risk, docs/security.md)"
     return ""
 
 
 def push_dirs(command, cwd):
     """-> the directory of every real `git push` this command runs on THIS machine; None for a push whose
     directory cannot be known from the text (a variable, --git-dir, GIT_DIR=). `cd` is followed."""
-    out, here = [], cwd
-
-    def go(base, word):
-        if base is None or len(base) > 4096 or LIT in word.pat or "$" in word.pat:
-            return None                              # unknown, or longer than any real path
-        return os.path.normpath(os.path.join(base, os.path.expanduser(word.text)))
-
-    for r in runs(command):
-        if r.remote:
+    out = []
+    for r in Walk(cwd).commands(parse(command)):
+        if r.remote or r.name != "git":
             continue
-        if r.name in ("cd", "pushd"):
-            rest = _positional(r.argv[1:])[1]
-            here = go(here, rest[0]) if rest else os.path.expanduser("~")
-        elif r.name == "git":
-            sub, args, dirs, other = _git(r.argv)
-            names = {o.text for o in _positional(args)[0]}
-            if sub != "push" or names & {"--dry-run", "-n", "--help", "-h"}:
-                continue
-            where = here
-            for d in dirs:
-                where = go(where, d)
-            out.append(None if other or any(e.startswith("GIT_DIR=") for e in r.env) else where)
+        sub, args, dirs, other = _git(r.argv)
+        if sub != "push" or {o.text for o in _positional(args)[0]} & {"--dry-run", "-n", "--help", "-h"}:
+            continue
+        where = r.cwd
+        for d in dirs:
+            where = join(where, d)
+        out.append(None if other or any(e.startswith("GIT_DIR=") for e in r.env) else where)
     return out
