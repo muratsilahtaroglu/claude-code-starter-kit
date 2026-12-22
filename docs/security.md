@@ -54,7 +54,7 @@ Three layers protect `.env*`, `secrets/` and `*.key|*.pem|*.p12`. None of them i
 | `head`, `tail`, `tee`, `< file` in Bash | yes, per docs | the same deny rules | [permissions docs](https://code.claude.com/docs/en/permissions.md), not tried here |
 | `grep -r pattern .` (the file is not named) | **no** | — | permissions docs |
 | a script that opens the file (`python3 -c "open(...)"`) | **no** | — | permissions docs; when tried in auto mode the auto-mode check refused it, which is not a rule and does not exist in other modes |
-| `git add` of such a file | yes | `block-dangerous.sh` rule 3, then the pre-commit hooks (gitleaks, tracked `.env`) | `tests/unit/test_keel_hooks.py` |
+| `git add` of such a file by name | yes | `block-dangerous.sh` rule 3, then the pre-commit hooks (gitleaks, tracked `.env`). Names from another command (`… \| xargs git add`) reach only the pre-commit hooks | `tests/unit/test_keel_hooks.py` |
 
 **Closing the two "no" rows — Bash sandboxing (optional, off by default).** With the sandbox on, Claude
 Code applies `Read(path)` deny rules to sandboxed commands *and the programs they start*, at OS level:
@@ -76,8 +76,10 @@ Docs: [setup](https://code.claude.com/docs/en/sandbox-setup.md) ·
 [reference](https://code.claude.com/docs/en/sandbox-reference.md). Not yet run on a kit project.
 
 **Destructive commands.** `block-dangerous.sh` stops a short list outright (deleting root/home/cwd, force or
-mirror push, piping a download into a shell or interpreter), also inside `bash -c '…'`. It is a guard against
-accidents, not against a determined caller: a variable, `eval` or a script file hides the command from it.
+mirror push, running a download in a shell or interpreter). It reads the command like a shell
+(`shell_read.py`), so a script handed to `bash -c`, `eval` or `ssh` is judged too, and a command that is only
+mentioned in a commit message or a note is not. It is a guard against accidents, not against a determined
+caller: a variable holding the command, an alias, or a script file that is written and then run hides it.
 Commands that are normal in one project and a disaster in another are NOT in the list; give them an `ask` or
 `deny` rule in `.claude/settings.json`. The kit ships `ask` for `git push` and `git reset --hard`; candidates:
 `Bash(docker compose down -v:*)`, `Bash(crontab -r:*)`, `Bash(git clean:*)`, your database client.

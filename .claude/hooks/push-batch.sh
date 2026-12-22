@@ -17,45 +17,51 @@
 # TUNE. `.claude/keel-caps`: PUSHES=<n> allows n pushes per boundary (default 1); PUSHES=0 turns this off,
 # e.g. for a developer whose topic branch needs a push for every CI run.
 #
-# NOT counted: --dry-run, a push that failed or was "Everything up-to-date", a push of another repo
-# (`git -C /elsewhere`), and the words "git push" inside quotes or a heredoc that is data.
-# Fails OPEN throughout: no python3, no log, odd payload → the push is allowed.
+# NOT counted: --dry-run, a push that failed or was "Everything up-to-date", a push of another repo, a push
+# over ssh, and the words "git push" inside quotes or a heredoc that is data (shell_read.py reads the
+# command like a shell; `cd`, `-C` and the session's own directory are followed). Where the repo cannot be
+# known from the text (`git -C "$X"`, --git-dir) the push is neither held nor counted.
+# KNOWN LIMITS: pushes started in parallel can all pass; after a hold the next push passes even if it is a
+# different one; the session's end is not visible here, so a last push then may need its second try.
+# Fails OPEN throughout: no python3, no log, odd payload, over 2 s → the push is allowed.
 set -u
 DIR="${CLAUDE_PROJECT_DIR:-}"
 [ -n "$DIR" ] || exit 0
 payload="$(cat 2>/dev/null || true)"
 case "$payload" in *push*) ;; *) exit 0 ;; esac   # nearly every Bash call ends here, without python
 
-msg="$(KEEL_PAYLOAD="$payload" python3 - "$DIR" "$(dirname "$0")" <<'PY' 2>/dev/null
-import json, os, re, sys, time
+# The program goes in as an argument and the payload on stdin: an environment variable would drop any
+# command over ~128 KB.
+IFS= read -r -d '' prog <<'PY' || true
+import json, os, re, signal, subprocess, sys, time
 
 root, hooks = sys.argv[1], sys.argv[2]
-d = json.loads(os.environ["KEEL_PAYLOAD"])
+if hasattr(signal, "SIGALRM"):
+    signal.alarm(2)                                     # default action: die silently = allow
+d = json.load(sys.stdin)
 cmd = (d.get("tool_input") or {}).get("command") or ""
 sid = str(d.get("session_id") or "")
 if d.get("tool_name") != "Bash" or not sid:
     sys.exit(0)
 sys.path.insert(0, hooks)
-import bash_input
-
-PUSH = re.compile(r"(?:^|[;&|({\n])[ \t]*(?:(?:sudo|time|command|env|[A-Za-z_]\w*=\S*)[ \t]+)*"
-                  r"git((?:[ \t]+(?:-[cC][ \t]+\S+|--?[A-Za-z][\w=./-]*))*)[ \t]+push\b([^;&|\n]*)")
+import shell_read
 
 
-def pushes(command):
-    for code in [command] + bash_input.shell_scripts(command):
-        # Quoted text is data, but `git -C "/x y" push` must keep its shape: blank only the content.
-        flat = bash_input._QUOTED.sub("Q", bash_input._strip_heredocs(code, []))
-        for m in PUSH.finditer(flat):
-            other = re.search(r"-C[ \t]+(/\S+)", m.group(1))
-            if other and os.path.realpath(other.group(1)) != os.path.realpath(root):
-                continue
-            if not re.search(r"(?:^|[ \t])(?:--dry-run|-n)(?:[ \t]|$)", m.group(2)):
-                return True
-    return False
+def repo(path):
+    """The repository a directory belongs to (a worktree counts as its main repo), or None."""
+    p = subprocess.run(["git", "-C", path, "rev-parse", "--git-common-dir"], stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL, universal_newlines=True)
+    return os.path.realpath(os.path.join(path, p.stdout.strip())) if p.returncode == 0 else None
 
 
-if not pushes(cmd):
+def is_ours(path):
+    if path is None or not os.path.isdir(path):
+        return False                                    # unknown or gone: not ours to judge
+    ours = repo(root)
+    return repo(path) == ours if ours else os.path.realpath(path) == os.path.realpath(root)
+
+
+if not any(is_ours(p) for p in shell_read.push_dirs(cmd, d.get("cwd") or root)):
     sys.exit(0)
 
 allowed = 1
@@ -115,7 +121,7 @@ if done >= allowed and not held:
     record(key + " HELD")
     print("HOLD")
 PY
-)"
+msg="$(printf '%s' "$payload" | python3 -c "$prog" "$DIR" "$(dirname "$0")" 2>/dev/null)"
 [ "$msg" = "HOLD" ] || exit 0
-echo "HELD by .claude/hooks/push-batch.sh: this session already pushed since its last boundary. Pushes go out in ONE batch per boundary — /keel-compact, a phase end, or session end (rules.md §6.15). Keep committing locally and push at the next one. Being in the same work block is not a new boundary, and neither is 'the owner said not to ask'. ONLY if the human asked for THIS push now, or something is broken until it is out: run the same command again and it passes." >&2
+echo "HELD by .claude/hooks/push-batch.sh: this session already pushed since its last boundary. Pushes go out in ONE batch per boundary — /keel-compact, a phase end, or session end (rules.md §6.15). Keep committing locally and push at the next one. Being in the same work block is not a new boundary, and neither is 'the owner said not to ask'. ONLY if the human asked for THIS push now, or something is broken until it is out: run it again and it passes (also right at the end of a session)." >&2
 exit 2
