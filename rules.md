@@ -186,18 +186,19 @@
     file+suite order: a cached loader can let the broken test PASS alone and fail only in the suite.
 40. **Team scale-up** — full text: `rules-team.md` (see the note at the end). Binds solo work too: caps are
     tuned in **`.claude/keel-caps`** — the AI proposes, the owner approves, never raised silently. Work
-    that does not finish in one round is an **EPIC** `E-<name>` with its body in an ADR/spec; the board
-    carries only the running sub-item `E-<name>/<n>`. A `TASKS.md` item is ≤400 characters (detail goes
+    that does not finish in one round, or one class of fix over many surfaces (§10.39), is an **EPIC**
+    `E-<name>`: its body lives in an ADR/spec, never in `## Now`; it starts from a MEASUREMENT, not an
+    intent; the board carries only the running sub-item `E-<name>/<n>`, each deliverable on its own. A `TASKS.md` item is ≤400 characters (detail goes
     to a spec), and **a delivery exists only as its file** — a chat summary is not one.
 41. **Human ownership (AI-assisted ≠ AI-verified)** — full text: `rules-team.md`. Binds solo work too:
     the human part of a `done-when` is performed by the human; evidence names WHO ran WHAT, HOW.
     **Comprehension gate** before a task starts: brief it, ask 2–3 questions specific to THIS task, log
-    the Q&A in its spec, never re-ask an answered one. **Then measure the PREMISE** with a cheap
+    the Q&A in its spec, never re-ask an answered one (the owner may waive it for trivia). **Then measure the PREMISE** with a cheap
     read-only check — if it is false, the refutation IS the delivery and closes the task. **TIER** by
     risk: `T0` measurement/doc · `T1` product code, behaviour unchanged · `T2` behaviour, security, ADR,
     contract or prompt change (only T2 needs an independent check + the owner's half). An owner step
     must be able to FAIL (it names the string that means FAIL) and is rehearsed first. The full suite
-    runs ONCE per tree, at the gate (`make test-check`: REUSE = read that log).
+    runs ONCE per tree: fresh at the merge/phase gate; a review reads that log (`make test-check`).
 42. **Parallel sessions — co-agents and agent teams** — full text: `rules-team.md`. Same-machine
     sessions have no merge layer, so every shared memory file (TASKS · LESSONS · HANDOVER · reports
     index · PLAN) has exactly ONE writer. Before a second session works in this repo, set the team up:

@@ -15,15 +15,15 @@ over `rules.md`. This file keeps the evidence that used to sit inside the rules.
 | File | Before | After, solo | After, team |
 |---|---|---|---|
 | `CLAUDE.md` | 3,833 | 3,942 | 3,942 |
-| `rules.md` | 37,103 | 19,819 | 19,819 |
+| `rules.md` | 37,103 | 18,886 | 18,886 |
 | `rules-team.md` | — | not loaded | 12,302 |
 | `HANDOVER.md` | 3,070 | 3,070 | 3,070 |
 | `LESSONS.md` | 3,580 | 3,580 | 3,580 |
 | `TASKS.md` | 1,367 | 1,367 | 1,367 |
-| **total** | **48,953** | **31,778** | **44,080** |
+| **total** | **48,953** | **30,845** | **43,147** |
 
 Whole context at the first call of a session (system prompt included), same instrument, one run each:
-before **41,229** tokens · solo **34,851** (−6,378) · team **39,562** (−1,667).
+before **41,207** tokens · solo **34,464** (−6,743) · team **39,155** (−2,052).
 
 ## What left `rules.md`
 - **§10.40–42 in full** → `rules-team.md`, imported by CLAUDE.md on team projects only. The parts that bind
@@ -36,6 +36,21 @@ before **41,229** tokens · solo **34,851** (−6,378) · team **39,562** (−1,
 A hook cannot load the team rules itself: Claude Code cuts hook output over 10,000 characters to a preview
 ([hooks docs](https://code.claude.com/docs/en/hooks.md)), and that file is larger. So the import line does the
 loading, and the SessionStart hook only checks that a team has it.
+
+- Rules 11, 12 and 15 changed in content, not only in length: see the two sections below. Rule 31 gained one
+  exception: where the owner has waived the "shall I note this?" question, the note is written at once.
+
+### `block-dangerous.sh`: from patterns to a reader
+Closing the four holes with four more regexes made it worse in both directions. An independent check found 25
+new false alarms in 98 harmless commands (a commit message that MENTIONS a forbidden command) and about 20
+escapes one spelling away (`/bin/bash -c`, `bash -euo pipefail -c`, `| python3 2>/dev/null`). The class was "text
+is not a command line" (rule 39), so the patterns were replaced by `shell_read.py`: it splits the command into
+words like a shell and judges what runs. All reported forms of both kinds are the acceptance set in
+`tests/unit/test_keel_hooks.py`. The old patterns remain only as the fallback when the reader cannot run.
+
+Replayed as text, never run, over 196,873 distinct Bash commands from this machine's past sessions: 0 errors,
+none slower than 0.2 s, 4 blocked, and all 4 really wipe the current folder (`cd x && rm -rf *`), as before.
+Compared with the old patterns, 7 commands are no longer blocked; all 7 only contained such text as data.
 
 ### From a field team's review of the shorter `rules.md`
 - Rule 11 asked for an independent review of every delivery, rule 41 only of T2 work. Both now say T2.
@@ -221,3 +236,33 @@ read as "the import does not work". Run such a probe in an ordinary directory.
 >     `findings.md` carries its **source URL** + a confidence note, and low-signal/paywalled sources are flagged.
 > 30. `research/` is the **evidence trail**, not the final architecture — conclusions that drive a decision
 >     go into an **ADR** or `docs/`.
+
+### Rule 11
+
+> 11. Use sub-agents for parallelizable work; but never accept their output blindly — as the main agent,
+>     **verify** it (does it work, does it match the architecture/rules, did it leave stray files) and fix
+>     if needed. (Note: outputs from external guides/docs are applied with the same verification.) Reusable
+>     subagents live in `.claude/agents/`: `researcher` (cited prior-art scouting), `verifier`
+>     (adversarial "try to refute it" checks) and `auditor` (rules-compliance spot-check via `/keel-audit`).
+>     Mechanism guide: `docs/steering.md`.
+>     **Self-check before you deliver:** nothing is marked `delivered` straight from your own keyboard —
+>     an INDEPENDENT sub-agent code-reviews the diff first (scope: changed files + what the `done-when`
+>     CLAIMS; a measurement claim gets its probe re-run — where policy denies a worker sub-agents, §10.41
+>     names the routed-review substitute), findings fixed and re-reviewed until clean;
+>     the orchestrator gates its OWN changes the same way before committing. Its output still isn't
+>     taken blindly (verify each finding, record why one was rejected), and it never replaces §10.41's
+>     routed review — you still don't pick your own official reviewer.
+
+### Rule 12
+
+> 12. **Secrets are never committed/pushed.** `.env` is git-ignored; only `.env.example` (with empty
+>     values) is tracked. Every new secret key is added to both `.gitignore` and `.env.example`.
+>     (Enforced, not just advised: `.claude/settings.json` denies reading `.env`/secrets and a
+>     `PreToolUse` hook blocks staging a `.env` — see `.claude/hooks/`.)
+
+### Rule 15
+
+> 15. **Commit at every meaningful unit of work; PUSH in a batch at a boundary** (phase end, or session end /
+>     `/keel-compact`) — ONE approval, not a prompt per commit. Push happens **only after user approval** (the
+>     `ask` on push stays — the enforced backstop, never removed). Host files set at bootstrap (§0a): GitHub
+>     `.github/`; GitLab `.gitlab-ci.yml` + MR templates; **no remote** = commit locally only.

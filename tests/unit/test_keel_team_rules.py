@@ -26,6 +26,10 @@ def items(name):
     return [int(n) for n in re.findall(r"^(\d+)\. ", text, re.M)]
 
 
+def is_template():
+    return "(TEMPLATE)" in (KIT / "CLAUDE.md").read_text(encoding="utf-8").splitlines()[0]
+
+
 @pytest.fixture
 def project(tmp_path):
     for c in (["init", "-q"], ["config", "user.name", "own"], ["config", "user.email", "o@example.invalid"]):
@@ -49,12 +53,15 @@ def test_every_rule_number_is_still_in_rules_md_once_and_the_team_file_holds_40_
     if not (KIT / "rules-team.md").exists():
         pytest.skip("this project keeps its own rules layout")
     got = items("rules.md")
-    assert sorted(set(got)) == list(range(0, 43)), got
     assert len(got) == len(set(got)), "a rule number appears twice"
-    assert items("rules-team.md") == [40, 41, 42]
+    if is_template():       # a project prunes rules it does not need and adds its own
+        assert sorted(got) == list(range(0, 43)), got
+        assert items("rules-team.md") == [40, 41, 42]
 
 
 def test_every_cited_rule_number_exists():
+    if not is_template():
+        pytest.skip("a project may prune rules the kit's own files still cite")
     have = {str(n) for n in items("rules.md")}
     bad = []
     files = [*KIT.glob("*.md"), *(KIT / "docs").glob("*.md"), *(KIT / ".claude").rglob("*.md"),
@@ -92,13 +99,20 @@ def test_an_import_whose_file_is_missing_is_reported(project):
     assert "file is MISSING" in reground(project)
 
 
+def test_a_team_that_took_the_short_rules_but_not_the_new_file_is_told(project):
+    (project / ".claude/project-owner").write_text("own\n")
+    (project / "rules-team.md").unlink()
+    assert "rules-team.md" not in reground(project)      # old rules.md: 40-42 are still in it, in full
+    (project / "rules.md").write_text("40. **Team** — full text: `rules-team.md`\n")
+    assert "rules-team.md is MISSING" in reground(project)
+
+
 def test_the_kit_ships_solo_and_both_wizards_add_the_import():
     skills = KIT / ".claude" / "skills"
     for name in ("keel-team", "keel-agent-team-create", "keel-update"):
         assert "`@rules-team.md`" in (skills / name / "SKILL.md").read_text(encoding="utf-8"), name
-    text = (KIT / "CLAUDE.md").read_text(encoding="utf-8")
-    if "(TEMPLATE)" in text.splitlines()[0]:   # an adopted project may be a team
-        assert not IMPORT.search(text)
+    if is_template():                          # an adopted project may be a team
+        assert not IMPORT.search((KIT / "CLAUDE.md").read_text(encoding="utf-8"))
 
 
 def test_the_size_gate_counts_the_team_rules_only_when_they_are_imported(project):

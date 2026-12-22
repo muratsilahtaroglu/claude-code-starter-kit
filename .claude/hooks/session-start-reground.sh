@@ -429,6 +429,10 @@ fi
 if [ -f "$DIR/.claude/project-owner" ] || ls "$DIR"/.claude/agents/team-*.md >/dev/null 2>&1; then
   if [ "$team_import" = 0 ] && [ -f "$DIR/rules-team.md" ]; then
     echo "[keel] TEAM project, but CLAUDE.md does not import the team rules. READ rules-team.md now (§10.40-42 bind this session). Permanent fix, owner/orchestrator: add the line '@rules-team.md' under '@rules.md' in CLAUDE.md."
+  elif [ "$team_import" = 0 ] && grep -q 'rules-team\.md' "$DIR/rules.md" 2>/dev/null; then
+    # rules.md is already the short version that points at the file, but the file never arrived. (A project
+    # whose rules.md still holds 40-42 in full does not mention it and hears nothing.)
+    echo "[keel] TEAM project, but rules-team.md is MISSING and CLAUDE.md does not import it — the team rules (§10.40-42) are not loaded, rules.md holds only their short form. Bring the file with /keel-update, then add '@rules-team.md' under '@rules.md' in CLAUDE.md."
   elif [ "$team_import" = 1 ] && [ ! -f "$DIR/rules-team.md" ]; then
     echo "[keel] CLAUDE.md imports rules-team.md but the file is MISSING — the team rules (§10.40-42) are not loaded. Restore it (/keel-update brings it)."
   fi
