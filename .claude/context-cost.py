@@ -89,7 +89,8 @@ THRESHOLDS = (150_000, 200_000, 300_000)  # the window-cap question: how much co
 
 
 def transcript_dir(root):
-    """The project's transcript folder: under CLAUDE_CONFIG_DIR when it is there, else ~/.claude."""
+    """The project's transcript folder: under CLAUDE_CONFIG_DIR when it is there, else ~/.claude.
+    ONE folder: a team split over two is measured with --transcripts, once per folder."""
     name = re.sub(r"[^A-Za-z0-9]", "-", root)
     dirs = [os.path.join(os.path.expanduser(b), "projects", name)
             for b in (os.environ.get("CLAUDE_CONFIG_DIR"), "~/.claude") if b]

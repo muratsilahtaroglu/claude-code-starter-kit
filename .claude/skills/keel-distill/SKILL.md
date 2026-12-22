@@ -105,11 +105,12 @@ live work, and "what is @X still carrying?" becomes a directory listing again.
 
 - **Only `closed` moves.** `wip · delivered · verified` are in flight — on the board, cited from
   `## Review` (the reground hook checks those paths against disk), never swept.
-- **A move is `git mv` + the index line, one commit.** Older citations stay as written: the citation gate
+- **A move is `git mv` + the index line, one commit** that names BOTH paths (`git commit -- <old> <new>
+  reports/team/README.md`; with only the new one the old copy stays in HEAD). Older citations stay as written: the citation gate
   resolves `<dir>/<file>` at its own path or in `<dir>/done/`, and some citing files may not be edited at
   all (`docs/handover-archive.md` is frozen verbatim, §9.34). That covers a FILE beside `done/`, not a
   folder: an evidence subfolder (`<task>_<what>/`) moves only when nothing cites a path inside it (grep
-  first). This sweep is the ONE sanctioned exception to §10.40's "never moved".
+  first). A clickable Markdown link to the old path does go dead: fix those. This sweep is the ONE sanctioned exception to §10.40's "never moved".
 - **Stays in the index, same section.** The `[x] closed` line keeps its status and history; only its
   file path gains `done/`. Throughput counting is untouched — done/ is INSIDE the author's folder.
 - Same write authority as every shared-file transition: the ORCHESTRATOR/owner sweeps; workers never
@@ -139,7 +140,7 @@ live work, and "what is @X still carrying?" becomes a directory listing again.
   match existing files (a glob matching nothing = the rule silently never loads — a dead rule; brace
   expansions past the documented 1,000-pattern budget and malformed `[` brackets ALSO match nothing,
   silently), and the ADR README index still mirrors the folder.
-- **LESSONS `## Index` router mirror:** every Index line's target file exists, and every
+- **LESSONS `## Index` router mirror:** every Index line's target file exists (at its path or in `done/`), and every
   graduated-lesson rule/skill/doc has its ONE Index line — an orphan cluster is invisible to
   sessions whose trigger hasn't fired; a dead line hides lessons that still exist. (The reground
   hook flags dead targets at session start; the missing-line direction is checked here.) Same mirror check for `reports/team/README.md`: every

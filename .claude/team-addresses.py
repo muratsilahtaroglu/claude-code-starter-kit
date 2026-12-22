@@ -131,12 +131,13 @@ def resolve(registry, records, is_alive, repo_cwd, attached=None, started=None):
     return rows, unregistered
 
 
-def who(address, registry, records):
-    """Pure: a `uds:<socket>` address -> the agent behind it, else its window name, else ""."""
+def who(address, registry, records, repo_cwd):
+    """Pure: a `uds:<socket>` address -> the agent behind it, else the name of a window of THIS repo, else ""."""
     sock = address[4:] if address.startswith("uds:") else address
     for rec in records:
         if sock and rec.get("messagingSocketPath") == sock:
-            return next((a for sid, a in registry if sid == rec.get("sessionId")), rec.get("name") or "")
+            return next((a for sid, a in registry if sid == rec.get("sessionId")),
+                        (rec.get("name") or "") if rec.get("cwd") == repo_cwd else "")
     return ""
 
 
@@ -268,10 +269,17 @@ def _load_records():
             try:
                 with open(path) as fh:
                     rec = json.load(fh)
-                records.setdefault(rec.get("pid"), rec)      # one pid, two folders: this window's own wins
-            except (OSError, ValueError, AttributeError):
+                pid = int(rec["pid"])
+                # one pid in two folders: a leftover and a live one. The live one carries this start time.
+                if pid not in records or (_is_current(rec) and not _is_current(records[pid])):
+                    records[pid] = rec
+            except (OSError, ValueError, TypeError, KeyError):
                 continue  # a corrupt/half-written file must not break address resolution (fail-open)
     return list(records.values())
+
+
+def _is_current(rec):
+    return rec.get("procStart") is not None and str(rec["procStart"]) == str(_pid_start(rec["pid"]))
 
 
 def _pid_alive(pid):
@@ -405,7 +413,7 @@ def main(argv=None):
 
     records = _load_records()
     if args.who:
-        print(who(args.who, registry, records))
+        print(who(args.who, registry, records, repo))
         return 0
     try:
         attached = _attachment_for(records)

@@ -30,8 +30,8 @@ human lanes and agent lanes share the same TASKS board, and creation authority i
    `<id>_spec.md` and `scratch/co3/`, so renaming dangles permanent artifacts (§9.32, §10.40). One
    case only: a series split across `r1` and `R28` makes every count wrong (field case).
 3. **Each worker's domain** — mission (one line), scope paths (globs), anything it must NEVER touch.
-4. **Charter/prompt language** — EN or TR (the project's docs language usually decides). Note the
-   invariant either way: machine-memory writes (boards, HANDOVER/LESSONS input) are ENGLISH (§9.31).
+4. **Charter/prompt language** — EN or TR (the project's docs language usually decides). Either
+   way machine-memory writes (boards, HANDOVER/LESSONS input) are ENGLISH unless a project ADR picks another (§9.31).
 5. **Review routing notes** — the default is review-v2 (rules §10.41): the orchestrator routes every
    review and delegates the mechanical half to the `verifier` subagent; name any area that instead
    deserves a DEDICATED reviewer agent (rare — each extra agent is a chat window the owner must steer).
@@ -112,7 +112,7 @@ line is load-bearing: the reground hook greps it):
     - The owner is asked desk decisions by the orchestrator ONLY: you measure options and hand them
       up; what you bring the owner directly is a live test step, nothing else.
     - Language: charter/chat <EN|TR>; your `board.md` findings + any HANDOVER/LESSONS input are
-      ENGLISH regardless (§9.31 — machine-read memory), human surfaces stay in the project language.
+      ENGLISH, or the language the project's ADR picks (§9.31 — machine-read memory), human surfaces stay in the project language.
 
 The ORCHESTRATOR charter (`Role: orchestrator`) inverts the duties: it runs the rituals + git
 (commit; push stays ask-gated), assigns lanes/@tags **with a TIER on every item** (T0 · T1 · T2,

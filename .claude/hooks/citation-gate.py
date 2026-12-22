@@ -2,7 +2,7 @@
 """Do the artefacts our PERMANENT records cite actually exist in HEAD? — the provenance gate.
 
 WHY (measured on a live project, backported 2026-09-03 with its two blind axes CLOSED):
-`git commit -- <pathspec>` does NOT pick up an untracked file and does NOT error. So a solution
+`git commit -- <folder>` leaves out an untracked file in it and does NOT error. So a solution
 note gets written, cited from TASKS/LESSONS/an ADR/the reports index — and never lands. File
 STATUS looks right while PROVENANCE quietly disappears. That class repeated THREE times in one day
 there before the written rule (§6.18 "review what you stage") was promoted to a gate (§10.38:
@@ -198,7 +198,7 @@ def report(root):
             ignored.append(p)
     if ghosts:
         print("[citation-gate] %d citation(s) point at files that exist on disk but NOT in HEAD — "
-              "`git commit -- <path>` skips an untracked file WITHOUT erroring, so the record kept "
+              "`git commit -- <folder>` skips an untracked file in it WITHOUT erroring, so the record kept "
               "the reference and the artefact never landed (rules §6.18/§10.40):" % len(ghosts))
         for p, citers in ghosts.items():
             print("    %s   ← cited by %s" % (p, ", ".join(sorted(set(citers))[:3])))

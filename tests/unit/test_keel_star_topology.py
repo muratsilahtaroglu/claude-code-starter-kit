@@ -173,7 +173,7 @@ def test_a_socket_address_is_judged_by_the_agent_behind_it(team, tmp_path, monke
     for pid, sid, name in ((1, "sess-p", "my-app-3f"), (2, "sess-o", "my-app-a1"), (3, "sess-x", "other"),
                            (4, "sess-y", "provider_09_24")):
         (cfg / "sessions" / f"{pid}.json").write_text(json.dumps(
-            {"pid": pid, "sessionId": sid, "name": name, "cwd": "/r", "messagingSocketPath": f"/run/{pid}.sock"}))
+            {"pid": pid, "sessionId": sid, "name": name, "cwd": str(team), "messagingSocketPath": f"/run/{pid}.sock"}))
     rc, err = send(team, "uds:/run/1.sock")
     assert rc == BLOCK and "@frontend may not message @provider" in err
     assert send(team, "uds:/run/4.sock")[0] == BLOCK             # unregistered, but its window name is the worker's

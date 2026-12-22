@@ -314,6 +314,11 @@ def test_a_team_in_another_config_folder_is_not_read_as_closed(tmp_path, monkeyp
     (tmp_path / "cfg" / "sessions" / "99.json").write_text("[]")          # not a record
     monkeypatch.setattr(ta, "CONFIG_DIRS", (str(tmp_path / "cfg"), "~/.claude"))
     assert {r["pid"]: r["name"] for r in ta._load_records()} == {11: "frontend", 12: "frontend", 13: "stale"}
+    # one pid in both folders: the record whose start time the process has is the live one, wherever it is
+    monkeypatch.setattr(ta, "_pid_start", lambda pid: 500)
+    (tmp_path / ".claude" / "sessions" / "12.json").write_text(json.dumps(dict(rec("s", "live", 12), procStart="500")))
+    (tmp_path / "cfg" / "sessions" / "98.json").write_text(json.dumps({"pid": [1]}))
+    assert {r["pid"]: r["name"] for r in ta._load_records()} == {11: "frontend", 12: "live", 13: "stale"}
     monkeypatch.setattr(ta, "CONFIG_DIRS", (None, "~/.claude"))
     assert {r["pid"] for r in ta._load_records()} == {12, 13}
 
@@ -321,7 +326,9 @@ def test_a_team_in_another_config_folder_is_not_read_as_closed(tmp_path, monkeyp
 def test_who_is_behind_a_socket_address():
     records = [dict(rec("s1", "my-app-3f", 11), messagingSocketPath="/run/a.sock"),
                dict(rec("s9", "review", 12), messagingSocketPath="/run/b.sock"), rec("s2", "x", 13)]
+    records.append(dict(rec("s7", "review", 14, cwd="/elsewhere"), messagingSocketPath="/run/e.sock"))
     registry = [("s1", "provider"), ("s1", "older")]
-    assert ta.who("uds:/run/a.sock", registry, records) == "provider"     # the identity, not the window name
-    assert ta.who("uds:/run/b.sock", registry, records) == "review"       # not registered: its name
-    assert ta.who("uds:/run/c.sock", registry, records) == ta.who("uds:", registry, records) == ""
+    assert ta.who("uds:/run/e.sock", registry, records, CWD) == ""        # another repo's window of that name
+    assert ta.who("uds:/run/a.sock", registry, records, CWD) == "provider"     # the identity, not the window name
+    assert ta.who("uds:/run/b.sock", registry, records, CWD) == "review"       # not registered: its name
+    assert ta.who("uds:/run/c.sock", registry, records, CWD) == ta.who("uds:", registry, records, CWD) == ""

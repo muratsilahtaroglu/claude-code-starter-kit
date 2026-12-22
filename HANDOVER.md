@@ -6,7 +6,7 @@
 >
 > - One dated block per session, newest first: **(a)** completed · **(b)** tried and FAILED, with the
 >   reason · **(c)** latest updates · **(d)** next steps. (b) is the highest-value part.
-> - **English** (rules §9.31); quoted owner wording may stay as-is.
+> - **English** unless an ADR says otherwise (rules §9.31); quoted owner wording may stay as-is.
 > - On overflow run `/keel-distill`: critical facts → `LESSONS.md`, raw block verbatim →
 >   `docs/handover-archive.md` (never imported, grep-able forever).
 > - Strip session narration as you write (commit counts, sha ranges, "ran /keel-distill") — keep

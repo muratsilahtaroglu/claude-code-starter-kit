@@ -515,6 +515,9 @@ if [ -f "$DIR/TASKS.md" ]; then
   fi
 fi
 
+# A closed report moves into its author's done/ and older citations stay as written (rules §10.40).
+cited() { [ -f "$DIR/$1" ] || [ -f "$DIR/$(dirname "$1")/done/$(basename "$1")" ]; }
+
 # LESSONS router-index integrity (rules §9.33): '## Index' lines point at graduated lesson files —
 # a dead target hides lessons that still exist (index rot is the default failure of index systems).
 # Placeholder lines with <angle-bracket> blanks don't match the path regex, so templates stay quiet.
@@ -522,7 +525,7 @@ if [ -f "$DIR/LESSONS.md" ]; then
   lidx=$(section "$DIR/LESSONS.md" 'Index' | grep -E '^- ' \
          | grep -oE '(\.claude|docs|reports)/[A-Za-z0-9_./@-]+\.(md|yaml|yml)' | sort -u)
   lmiss=""
-  for p in $lidx; do [ -f "$DIR/$p" ] || lmiss="$lmiss $p"; done
+  for p in $lidx; do cited "$p" || lmiss="$lmiss $p"; done
   if [ -n "$lmiss" ]; then
     echo "[keel] LESSONS '## Index' points at MISSING file(s):${lmiss} — a dead router line hides graduated lessons; fix the line or restore the file (/keel-distill lints both directions)."
   fi
@@ -535,7 +538,7 @@ if [ -f "$DIR/TASKS.md" ]; then
   evp=$(section "$DIR/TASKS.md" 'Review' | grep -E '^- \[' \
         | grep -oE 'reports/[A-Za-z0-9_./@-]+\.md' | sort -u)
   evmiss=""
-  for p in $evp; do [ -f "$DIR/$p" ] || evmiss="$evmiss $p"; done
+  for p in $evp; do cited "$p" || evmiss="$evmiss $p"; done
   if [ -n "$evmiss" ]; then
     echo "[keel] evidence file(s) cited in '## Review' but MISSING on disk:${evmiss} — a chat summary is not a delivery (rules §10.40): write the solution note into the author's reports/team/ folder (+ its 'delivered' index line) before review."
   fi

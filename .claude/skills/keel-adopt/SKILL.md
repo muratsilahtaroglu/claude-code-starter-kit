@@ -21,15 +21,16 @@ CLONE, never from a kit folder somebody works in: such a folder also holds git-i
 `settings.local.json`, `ritual-log`, snapshots of its memory, test logs). `<keel>` = the kit's URL or a local
 kit folder. Run it with `-n` first and read the list:
 ```bash
-rm -rf /tmp/keel-latest && git clone --depth 1 <keel> /tmp/keel-latest
+rm -rf /tmp/keel-latest && git clone --depth 1 <keel> /tmp/keel-latest &&
 rsync -av --ignore-existing /tmp/keel-latest/ ./ --exclude=/.git --exclude=/README.md --exclude=/LICENSE \
-  --exclude='/reports/2*.md' --exclude='/research/*/findings.md'
+  --exclude='/reports/2*.md' --exclude='/research/*/findings.md' \
+  --exclude=/.claude/last-audit
 ```
-The excludes are the kit's OWN record (its reports, findings, README, license), not discipline. No `rsync`
-(Windows): copy with `robocopy /XC /XN /XO` and leave the same paths out.
+The excludes are the kit's OWN record (its reports, findings, README, license, audit clock), not discipline. No `rsync`
+(Windows): copy with `robocopy /E /XC /XN /XO` and leave the same paths out.
 
-**Will git carry it?** `git check-ignore -v .claude/settings.json .claude/hooks/block-dangerous.sh rules.md`
-must print nothing. A project that ignores `.claude/` keeps the hooks and skills on this ONE machine: propose
+**Will git carry it?** `git add -n .claude/settings.json .claude/hooks/block-dangerous.sh rules.md` must not
+say "ignored". A project that ignores `.claude/` keeps the hooks and skills on this ONE machine: propose
 un-ignoring them (the kit's `.gitignore` lists the few files under `.claude/` that stay local).
 
 ## 2. Back-fill the living docs from real code

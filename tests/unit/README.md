@@ -150,7 +150,7 @@ through the real IDE (three reopened tabs came up `nameSource=user`). KIT-OWNED.
 note on disk but not in HEAD is a GHOST and the finding names who cites it · a report swept into
 `done/` still resolves · `..` is normalised before git is asked · a gitignored path is a THIRD class — never a ghost, silent alone, printed as context beside a real finding · a leading separator stops a foreign path's tail being read as a repo path (mutation-tested) · an unresolvable path is
 counted, never dropped · the allowlist silences a deliberate absence · a non-repo is a silent no-op).
-Origin: `git commit -- <path>` skips an untracked file WITHOUT erroring, so a record keeps a
+Origin: `git commit -- <folder>` skips an untracked file in it WITHOUT erroring, so a record keeps a
 reference the artefact never earned; measured on a live project where the class repeated three times
 in one day under a written rule, which is why §6.18 became a gate (§10.38). KIT-OWNED.
 

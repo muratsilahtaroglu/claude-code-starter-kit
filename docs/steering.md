@@ -419,7 +419,7 @@ An address is never remembered, it is resolved.
 **Why the name keeps vanishing — and the launch wrapper that ends it (measured 2026-09-03).**
 `/rename` writes an `agent-name` record into the session TRANSCRIPT (110 such lines in one real
 session), but a process started with `--resume <sid>` does not copy that name into its messaging
-record `~/.claude/sessions/<pid>.json` — it comes up `nameSource=derived` as `<repo>-xx`. Compaction
+record `~/.claude/sessions/<pid>.json` (under `$CLAUDE_CONFIG_DIR` where that is set) — it comes up `nameSource=derived` as `<repo>-xx`. Compaction
 keeps the name (same process); a reopen, a Remote-SSH reconnect or `--resume` loses it. So
 "forgot to rename" is the product's behaviour, not the owner's memory. `claude --name <n>` at launch
 is the documented launch flag for that record (`claude --help`) and the VS Code extension's machine-scoped

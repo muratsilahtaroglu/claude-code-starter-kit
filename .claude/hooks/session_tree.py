@@ -505,7 +505,8 @@ def check(root, sid, surface, agent="", transcript=""):
             return "quiet"
         team = _team_names(root)
         work = {k for k in ch if k != surface and not _not_mine(k, agent, surface, team)}
-        if surface == "HANDOVER.md" and time.time() - (base.get("ckpt") or {}).get("at", 0) < RECORD_GRACE:
+        age = time.time() - (base.get("ckpt") or {}).get("at", 0)
+        if surface == "HANDOVER.md" and 0 <= age < RECORD_GRACE:
             work = {k for k in work if not RECORD.match(k)}
         return "stale" if work else "quiet"
     finally:

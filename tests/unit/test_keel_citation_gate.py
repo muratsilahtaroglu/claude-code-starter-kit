@@ -1,11 +1,11 @@
 """Regression matrix for `.claude/hooks/citation-gate.py` — the provenance gate.
 
-WHY THIS FILE EXISTS. `git commit -- <pathspec>` does not pick up an untracked file and does not
+WHY THIS FILE EXISTS. `git commit -- <folder>` leaves out an untracked file in it and does not
 error, so a permanent record can cite an artefact that never landed: file status looks right,
 provenance is gone. Measured on a live project where the class repeated three times in ONE day
 under a written rule (§6.18), which is why it became a gate (§10.38). Keel already assumes
 citations resolve — §3.10 keeps a probe alive because a record NAMES it, §10.40 calls reports the
-artefacts others cite, `/keel-distill` rewrites citations when it sweeps into `done/`.
+artefacts others cite, `/keel-distill` leaves old citations as written when it sweeps into `done/`.
 
 The cases below pin the parts the source tool learned the hard way: the lookbehind, `..`
 normalisation, the `done/` variant, gitignored paths as a THIRD class rather than a ghost, and the

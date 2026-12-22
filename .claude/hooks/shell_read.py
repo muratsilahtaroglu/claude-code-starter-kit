@@ -711,7 +711,11 @@ def _runs_download(r):
     return r.stdin.fetched
 
 
-_CODE = re.compile(r"\.(?:pyi?|[cm]?[jt]sx?|go|rs|java|kts?|rb|php|cs|c|h|cc|cpp|hpp|swift|scala|sh|tf|vue|svelte|md|html|s?css)$")
+# In a NESTED secrets/ folder: a name with no extension (or a folder, a glob, a dotfile) or a data extension
+# holds a value; any other extension is taken for source. The root secrets/ holds nothing else.
+_VALUE = re.compile(r"^\.|^[^.]+$|[*?]|\.(?:json|ya?ml|txt|token|pass(?:wd|word)?|pwd|secret|cred(?:s|entials)?|crt|cer|pfx|jks"
+                    r"|keystore|kdbx|ini|conf|cfg|csv)$", re.I)
+_PROJECT_FILE = re.compile(r"(?:package(?:-lock)?|tsconfig[\w.-]*)\.json$|(?:Dockerfile|Makefile|README|LICENSE)$")
 
 
 def _secret_path(word):
@@ -727,8 +731,10 @@ def _secret_path(word):
         return "env"
     if re.search(r"\.(?:example|sample|template)$", base) or base in ("README.md", ".gitkeep", ".gitignore"):
         return ""
-    if parts[0] == "secrets" or ("secrets" in parts and not {"fixtures", "testdata"} & set(parts)
-                                 and not _CODE.search(base)):       # src/secrets/store.py is code
+    if parts[0] == "secrets":
+        return "secret"
+    if "secrets" in parts and not {"fixtures", "testdata", "templates"} & set(parts) and _VALUE.search(base) \
+            and not _PROJECT_FILE.match(base):       # svc/secrets/ch_password, not src/secrets/store.py
         return "secret"
     if re.search(r"\.(?:pem|key|p12)$", base, re.I) and not {"fixtures", "testdata"} & set(parts):
         return "secret"
@@ -761,7 +767,7 @@ def danger(command):
                     return "staging a .env file — secrets must never be committed (rules.md §5)"
                 if "secret" in kinds:
                     return ("staging a secrets/ path or a key file (.pem/.key/.p12) — secrets must never be "
-                            "committed (rules.md §5); a code folder named secrets: add its files by name")
+                            "committed (rules.md §5); in a code folder named secrets, add the source files by name")
         elif _INTERPRETER.match(r.name) and _runs_download(r):
             return "piping remote content into an interpreter (supply-chain risk, docs/security.md)"
         if r.fetched_program:

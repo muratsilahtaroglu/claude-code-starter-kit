@@ -23,7 +23,7 @@ def test_the_adopt_command_brings_the_discipline_and_nothing_of_the_kit_itself(t
     files = ["rules.md", "CLAUDE.md", "README.md", "LICENSE", ".gitignore", ".claude/settings.json", "docs/security.md",
              ".claude/hooks/block-dangerous.sh", "reports/README.md", "reports/team/README.md",
              "reports/2026-01-01-kit-history.md", "research/README.md", "research/web/findings.md",
-             "tests/README.md"]
+             "tests/README.md", ".claude/last-audit"]
     local = [".claude/settings.local.json", ".claude/ritual-log", ".claude/snapshots/a-HANDOVER.md",
              "reports/tests/2026-01-01/1-pytest.log"]
     for f in files + local:
@@ -42,7 +42,8 @@ def test_the_adopt_command_brings_the_discipline_and_nothing_of_the_kit_itself(t
     subprocess.run(["bash", "-ec", command], cwd=project, check=True, capture_output=True)
 
     got = {str(p.relative_to(project)) for p in project.rglob("*") if p.is_file()}
-    assert got == set(files) - {"README.md", "LICENSE", "reports/2026-01-01-kit-history.md", "research/web/findings.md"}
+    assert got == set(files) - {"README.md", "LICENSE", "reports/2026-01-01-kit-history.md", "research/web/findings.md",
+                               ".claude/last-audit"}
     assert (project / "CLAUDE.md").read_text() == "mine\n"
     assert not list((project / ".git").iterdir()), "the kit's git history came along"
 

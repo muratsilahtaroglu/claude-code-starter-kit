@@ -325,7 +325,10 @@ ROUND_3_CASES = [
     (ALLOW, "git add packages/secrets/src/index.ts app/secrets/__init__.py"), (BLOCK, "git add svc/secrets/ch_password"),
     (BLOCK, "git add -f svc/secrets/"), (BLOCK, "git add k8s/secrets/db.yaml"), (BLOCK, "git add a.py deploy/x/secrets/*"),
     (BLOCK, "git add svc/secrets/token.json"), (ALLOW, "git add svc/secrets/README.md svc/secrets/db.example"),
-    (ALLOW, "git add tests/fixtures/secrets/a.json modules/secrets/main.tf svc/secrets_loader/a"), (ALLOW, "trap 'rm -rf \"$tmp\"' EXIT"),
+    (ALLOW, "git add tests/fixtures/secrets/a.json modules/secrets/main.tf svc/secrets_loader/a"),
+    (ALLOW, "git add packages/secrets/package.json packages/secrets/tsconfig.build.json packages/secrets/go.mod"),
+    (ALLOW, "git add app/secrets/py.typed app/secrets/schema.sql charts/secrets/templates/secret.yaml a/secrets/Dockerfile"),
+    (BLOCK, "git add packages/secrets/src/a.ts svc/secrets/.pgpass"), (BLOCK, "git add svc/secrets"), (ALLOW, "trap 'rm -rf \"$tmp\"' EXIT"),
     (ALLOW, "V=$(curl -s http://x); echo $V"), (ALLOW, "while read l; do echo $l; done < <(git log)"),
 ]
 
@@ -1572,6 +1575,19 @@ def test_strip_hook_opt_out_restores_one_worktree_and_keeps_it(tmp_path):
     assert (repo / "worktrees").exists() and not (repo / "worktrees" / "w1" / ".git").is_dir()
 
 
+def test_a_citation_of_a_report_swept_into_done_is_not_reported_missing(tmp_path):
+    p = _mem_project(tmp_path)
+    (p / "reports" / "team" / "a" / "done").mkdir(parents=True)
+    (p / "reports" / "team" / "a" / "done" / "fe1_fix.md").write_text("x\n")
+    (p / "LESSONS.md").write_text("# LESSONS\n\n## Index\n- parser → reports/team/a/fe1_fix.md\n")
+    (p / "TASKS.md").write_text("# TASKS\n\n## Review\n- [ ] fe1: x — evidence: reports/team/a/fe1_fix.md\n")
+    out = run_hook("session-start-reground.sh", {"source": "startup", "session_id": "s1"}, p)[1]
+    assert "MISSING" not in out
+    (p / "reports" / "team" / "a" / "done" / "fe1_fix.md").unlink()
+    out = run_hook("session-start-reground.sh", {"source": "startup", "session_id": "s1"}, p)[1]
+    assert "points at MISSING" in out and "'## Review' but MISSING" in out
+
+
 def test_a_held_push_says_that_nothing_in_the_command_ran():
     text = (HOOKS / "push-batch.sh").read_text()
     p = subprocess.run(["bash", "-c", text[text.index('echo "HELD by'):]], capture_output=True, text=True)
@@ -1920,12 +1936,27 @@ def test_filing_records_after_the_handover_is_not_new_work_but_code_is(tmp_path)
     rec["ckpt"]["at"] -= 5 * 3600                                # the handover is five hours old
     store.write_text(json.dumps(rec))
     assert _gate(p, "sid-lead")[0] == BLOCK, "a session that only files reports is still asked, later"
-    rec["ckpt"]["at"] += 5 * 3600
+    rec["ckpt"]["at"] += 24 * 3600                              # the clock jumped back
     store.write_text(json.dumps(rec))
+    assert _gate(p, "sid-lead")[0] == BLOCK
+    rec["ckpt"]["at"] -= 19 * 3600
+    store.write_text(json.dumps(rec))
+    assert _gate(p, "sid-lead")[0] == ALLOW
     (p / "app.py").write_text("x = 1\n")
     _commit(p, "app.py", msg="code")
     _tool(p, "Bash", command="git commit -qm code")
     assert _gate(p, "sid-lead")[0] == BLOCK
+
+
+def test_a_worker_s_own_report_after_its_board_still_counts(tmp_path):
+    p = _tr_project(tmp_path)
+    (p / "reports" / "team" / "bob").mkdir(parents=True)
+    (p / "reports" / "team" / "bob" / "board.md").write_text("# bob\n")
+    _start(p, "sid-bob")
+    (p / "reports" / "team" / "bob" / "board.md").write_text("# bob\n- did it\n")
+    assert "systemMessage" not in _stop(p, "sid-bob")
+    _tool(p, "Edit", file_path=str(p / "reports" / "team" / "bob" / "b1_fix.md"))
+    assert _gate(p, "sid-bob")[0] == BLOCK
 
 
 def test_records_count_while_the_session_has_no_handover_yet(tmp_path):

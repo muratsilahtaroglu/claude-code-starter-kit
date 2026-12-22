@@ -17,7 +17,7 @@
 ## 1. Documentation discipline
 3. **At the end of every task/phase**, the relevant `.md` files are updated (CLAUDE.md, docs/user_manual.md,
    docs/architecture.md, ADRs) — **but USER approval is required before committing/updating.** Not the memory
-   files (HANDOVER · LESSONS · TASKS · boards): §9 has them written at once, and only their commit waits.
+   files (HANDOVER · LESSONS · TASKS · boards): they are written as §9 says, and only their commit waits.
 4. **`HANDOVER.md` is updated at the end of each WORK BLOCK and BEFORE every compact/session end**
    (`/keel-handover`; `/keel-compact` bundles it for a manual compact): one dated **session block**, newest
    first — (a) completed, (b) tried-and-failed with the reason, (c) latest updates, (d) next steps — in
@@ -101,7 +101,7 @@
     paths after reading each modified file's diff; "this `M` must be mine" is an unverified
     attribution (§10.37) and sweeping someone's in-flight work into your commit mislabels both
     (field: twice in one day). Then commit by PATH (`git commit -- <files>`; a NEW file needs its own
-    `git add` first): a bare `git commit` takes whatever another session staged. A shared file may also hold a STALE buffer in someone's editor that
+    `git add` first, a rename needs both its paths): a bare `git commit` takes whatever another session staged. A shared file may also hold a STALE buffer in someone's editor that
     silently overwrites the repo copy on their next save — re-check `git status` mid-round;
     `git checkout HEAD -- <file>` and re-apply when in doubt.
 19. Handover + docs updates go out in the same push round as the code.

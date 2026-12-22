@@ -12,8 +12,8 @@
 > Reports are PERMANENT — never deleted: Review evidence, LESSONS, ADRs and path-scoped rules cite
 > these paths (rules.md §10.40); findability lives here, in the index. ONE sanctioned move exists:
 > when a task reaches `closed`, the `/keel-distill` sweep `git mv`s its files into the author's own
-> **`done/`** subfolder and rewrites every citation in the same pass — so the flat folder shows only
-> live work. Nothing else ever moves a report.
+> **`done/`** subfolder and updates its line here; older citations stay as written (they resolve at the old
+> path or in `done/`) — so the flat folder shows only live work. Nothing else ever moves a report.
 >
 > **This README is the single index AND the team's review todolist** — one line per INDEXED report,
 > `file · task · what · status`, grouped by author. **Scope: (a) every report whose status is LIVE
