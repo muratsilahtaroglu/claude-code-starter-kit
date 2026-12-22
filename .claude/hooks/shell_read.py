@@ -43,6 +43,9 @@ _ASSIGN = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
 _REDIRECT = re.compile(r"&>>?|<<<|<<-?|<&|<>|<|>>|>&|>\||>")
 # After one of these a NEW command starts (`do (cd x && …)`, `then {`, `time ((…))`), so they are dropped on sight.
 _OPENERS = {"if", "then", "else", "elif", "do", "while", "until", "!", "time", "coproc"}
+# `coproc NAME { …; }`: bash takes a NAME only in front of a compound command.
+_COMPOUND = r"(?:if|while|until|for|case|select)"
+_COPROC_NAME = re.compile(r"[ \t]+(?!%s\s)[A-Za-z_]\w*[ \t]*(?=\(|(?<=[ \t])(?:\{|\[\[|%s)\s)" % (_COMPOUND, _COMPOUND))
 _CLOSERS = {"fi", "done", "}"}      # what follows is a redirection or a pipe
 _ESAC = re.compile(r"esac(?![^\s;&|()<>])")
 _FUNCTION = re.compile(r"[ \t]+[^\s;&|()<>]+(?:[ \t]*\(\s*\))?")
@@ -211,12 +214,13 @@ class Parser(object):
             cmd.body("\n".join(body))
         return min(i, self.n)
 
-    def flat(self, i, nest):
+    def flat(self, i, nest, array=False):
         """Inside brackets that hold WORDS, not commands (an array, a pattern): from after `(` to after its `)`.
+        array: a `#` right after the `(` is a comment too; in a pattern it is a character.
         -> (its substitutions, index)."""
         if nest > MAX_NEST:
             raise TooDeep()
-        subs = []
+        subs, first = [], i
         while i < self.n:
             c = self.s[i]
             if c == ")":
@@ -224,7 +228,7 @@ class Parser(object):
             if c == "(":
                 more, i = self.flat(i + 1, nest + 1)
                 subs.extend(more)
-            elif c == "#" and self.s[i - 1].isspace():
+            elif c == "#" and (self.s[i - 1].isspace() or (array and i == first)):
                 j = self.s.find("\n", i)
                 i = self.n if j < 0 else j
             else:
@@ -318,7 +322,7 @@ class Parser(object):
                 elif re.compile(r"\(\s*\)").match(s, i) and len(cur.words) == 1:
                     cur, sep, body, i = None, ";", True, s.index(")", i) + 1        # `name ()`
                 else:                                # an array, an extglob or a `[[ … ]]` pattern
-                    subs, i = self.flat(i + 1, nest + 1)
+                    subs, i = self.flat(i + 1, nest + 1, array=s[i - 1] == "=")
                     cur.subs.extend(subs)
             elif c == ";" or (c in "&|" and not s.startswith("&>", i)):
                 two = s[i:i + 2]
@@ -348,6 +352,8 @@ class Parser(object):
                             if w.pat == "time":
                                 m = re.compile(r"[ \t]+-p(?=\s)").match(s, i)
                                 i = m.end() if m else i
+                            elif w.pat == "coproc" and _COPROC_NAME.match(s, i):
+                                i = _COPROC_NAME.match(s, i).end()
                             continue
                         if w.pat == "function" and _FUNCTION.match(s, i):
                             cur, body, i = None, True, _FUNCTION.match(s, i).end()

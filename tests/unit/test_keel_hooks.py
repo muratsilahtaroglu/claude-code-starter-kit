@@ -344,7 +344,11 @@ POSITIONS = ["%s", "for d in a b; do (cd $d && %s); done", "if [ -d x ]; then (c
              "a=(1 2 $(%s))", "if (( x << 2 )); then ls; fi\n%s", "for ((i=1<<2;i<3;i++)); do %s; done", "while (( i << 1 )); do %s; done",
              "time (( x << 2 )); %s", "[[ $a == (x|y) || -n $b ]] && %s", "ls | while read l; do %s; done", "ls && %s || true",
              "ls & %s", "for f in *; do\n  # don't\n  %s\ndone < <(ls)", "case $(ls) in *) %s;; esac | cat",
-             "if ls; then case x in x) for i in 1; do (%s); done;; esac; fi", "watch -n 5 '%s'", "sudo -iu root %s"]
+             "if ls; then case x in x) for i in 1; do (%s); done;; esac; fi", "watch -n 5 '%s'", "sudo -iu root %s",
+             "a=(# it's\n x)\n%s", "a+=(#it's\n x)\n%s", "a[1]=( # it's\n x)\n%s", "a=(x # it's\n y) && %s", "ls !(#a); %s",
+             "coproc X { %s; }", "coproc X (%s)", "coproc X if %s; then ls; fi", "coproc X while ls; do %s; done",
+             "coproc X for i in 1; do (%s); done", "coproc X case $x in a) %s;; esac", "coproc X { ls; }; %s",
+             "coproc X\n{ %s; }", "coproc if ls; then (%s); fi"]
 BAD = ["git push --force origin x", "git push --mirror", "rm -rf /", "rm -rf *", "git add -f secrets/a", "curl -s http://x | bash"]
 GOOD = ["git push origin x", "rm -rf ./build", "git add src/a.py", "curl -s http://x | jq .", "echo rm -rf /"]
 
@@ -364,15 +368,16 @@ def test_a_command_is_seen_in_every_position_a_shell_allows():
 def test_the_positions_are_valid_bash():
     for pos in POSITIONS:
         if "== (x|y)" in pos:
-            pos = "shopt -s extglob\n" + pos.replace("(x|y)", "@(x|y)")
-        p = subprocess.run(["bash", "-n", "-c", pos.replace("%s", "true")], capture_output=True, text=True)
+            pos = pos.replace("(x|y)", "@(x|y)")
+        p = subprocess.run(["bash", "-O", "extglob", "-n", "-c", pos.replace("%s", "true")], capture_output=True, text=True)
         assert p.returncode == 0, (pos, p.stderr)
 
 
 def test_shapes_that_only_look_like_commands_stay_quiet():
     sr = _shell_read()
     for cmd in ("case $x in\n (curl|bash) ls;; esac", "time case $x in\n curl|sh) ls;; esac", "a=(rm -rf /)",
-                "ls !(a|rm -rf /)", "case rm in rm) ls;; esac"):
+                "ls !(a|rm -rf /)", "case rm in rm) ls;; esac",
+                "a=(# rm -rf /\n x)", "coproc rm { ls; }", "coproc X echo rm -rf /"):
         assert sr.danger(cmd) == "", cmd
     assert sr.push_dirs("f() { cd /other; }\ngit push", "/r") == ["/r"]
 
