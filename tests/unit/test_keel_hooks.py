@@ -2074,7 +2074,7 @@ def test_the_session_start_checks_look_at_the_local_handover(tmp_path):
     p = _session_project(tmp_path)
     f = p / "HANDOVER.local.md"
     head = "".join("### 2026-12-%02d 10:00 — x\n" % d for d in range(1, 6))
-    f.write_text("# local\n" + head + "- x\n" * 200 + "- " + "n" * 40000 + "\n")
+    f.write_text("# local\n" + head + "- x\n" * 200 + "- " + "n" * 130000 + "\n")
     t = time.time() - 3600
     os.utime(str(f), (t, t))
     for i in range(12):
@@ -2083,7 +2083,7 @@ def test_the_session_start_checks_look_at_the_local_handover(tmp_path):
     start = lambda sid: run_hook("session-start-reground.sh", _payload(p, source="startup", session_id=sid), p)[1]
     out = start("sid-lead")
     assert "HANDOVER.local.md is 207 lines" in out                # line cap
-    assert "HANDOVER.local.md is 3" in out and "KB (cap 24 KB" in out
+    assert "HANDOVER.local.md is 127 KB (cap 24 KB" in out         # alone over the 120 KB total, yet not in it
     assert "HANDOVER.local.md has 5 session blocks" in out and "docs/handover-archive.local.md" in out
     assert "HANDOVER.local.md last changed 13 commits ago" in out
     assert "HANDOVER.local.md is NOT git-ignored" in out
