@@ -74,13 +74,15 @@ Runs with every tidy; it can also run alone, when the SessionStart line reports 
    holds · verdict. Many alike → one row per group with the count, and the exceptions one by one.
 3. **Verdicts.**
    - *Stays:* work that no commit holds (unless the owner says otherwise about that very row) · a folder a report names
-     as evidence, until the evidence is in the repo · **maker unknown** — several projects can share one user, so it is
+     as evidence, until the evidence is in the repo (propose that move: field, 141 such copies held 26 GB) · a copy
+     whose git history another copy reads (`NEEDS ITS GIT HISTORY`), until that other one is gone · **maker unknown** — several projects can share one user, so it is
      listed and never deleted · a copy of another session, running or not: "no running process seen" is no proof that it
      ended. In an agent team each lane deletes its own, and the orchestrator passes the list on.
    - *May go:* this session's own copies, and those the owner names, where the list says every file is in a commit.
    - A `SECRET FILE (not opened)` line is a file name only. Never open or hash it; tell the owner it goes with the copy.
 4. **Delete only after an explicit yes** on that table (same rule as step 3). Leave the folder first (`cd`). Run
-   `temp-copy.py check <folder>` again right before, since a copy may have changed since the list. Then: a git worktree →
+   `temp-copy.py check <folder>` again right before, since a copy may have changed since the list. Then: a copy made with
+   the tool → `temp-copy.py drop <folder>` (no `--force`) · a git worktree →
    `git worktree remove <folder>` without `--force` · any other folder → `rm -rf -- <folder>`, one full path each, no
    pattern. Links inside (`.venv`, `node_modules`) go as links; never add a trailing slash to one.
 5. **Then the source:** a script or fixture that left them gets a cleanup of its own (`trap … EXIT`, `finally`). An exit
