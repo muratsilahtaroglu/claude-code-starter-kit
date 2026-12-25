@@ -30,7 +30,8 @@ space for history, and a `git push` inside it goes nowhere. Do not commit work t
     git-ignored files are absent. Files that look like secrets by NAME (.env, keys, credentials) are never
     opened, linked or taken over from the live tree; --with-changes prints their names. One that is committed to
     git comes with the commit, in its committed version. The list of names is a best effort: a secret in
-    notes.txt is not recognised, and source code (credentials.py) and prose (secrets-policy.md) count as harmless.
+    notes.txt is not recognised, and source code (credentials.py) and prose (secrets-policy.md) count as harmless,
+    except in a secrets/ folder at the top.
   - An editable install in the linked .venv points at the LIVE source: a test in the copy would then test the
     live code. The tool warns when it sees one.
   - Submodules are not filled in; git settings of the repo (filters, hooks) are not taken over.
@@ -58,7 +59,8 @@ and loose folders in Claude Code's own temp folder that name no project are only
 What `check` does NOT look at: *.pyc, *.pyo and tool caches, what is inside .venv/venv/node_modules, pipes and
 sockets, empty folders, changed file modes, in .git the settings and the names of branches and tags. "Named as
 evidence" means by its full path, in a .md/.txt/.json/.html/.csv file or anywhere in reports/ and docs/ (not in files
-with a secret name). A clone made with --shared FROM the copy is known only when `list` finds that clone.
+with a secret name). A file with a secret name is always reported, also when it came with the commit: nobody looked
+whether it was changed. A clone made with --shared FROM the copy is known only when `list` finds that clone.
 
 SessionStart (`--hook <session-id>`) prints one line above COPIES or COPY_GB (.claude/keel-caps, 0 = off). It
 looks for about 2 s and is cut off at 4 s, so its numbers can be lower bounds ("at least") or missing. In a repo
@@ -97,20 +99,25 @@ HOOK_SCAN_S, HOOK_SIZE_S, HOOK_CUT_S, LIST_SIZE_S, STOP_S = 1.0, 0.5, 4.0, 20.0,
 GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
            "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX", "GIT_NAMESPACE")
 # Secret whatever its suffix says …
-SECRET = re.compile(r"(^|/)(secrets/.|\.(ssh|gnupg|aws|kube)/.|\.docker/config\.json$|\.env[^/]*(/|$)|"
-                    r"id_(rsa|dsa|ecdsa|ed25519)[^/]*$|(env\.[^/]+|secrets?|credentials?)\.(sh|bash|zsh|php)$)", re.I)
-# … and by name, unless the suffix says source code or prose (env.test.ts, credentials.py, secrets-policy.md)
+SECRET = re.compile(r"(^secrets/.|(^|/)(\.(ssh|gnupg)/.|\.aws/(config|credentials)|\.kube/config|"
+                    r"\.docker/config\.json$|"
+                    r"\.env[^/]*(/|$)|(env\.[^/]+|secrets?|credentials?)\.(sh|bash|zsh|ps1|php)$))", re.I)
+# … and by name, unless the suffix says source code, a picture or prose (env.test.ts, credentials.py, secrets-policy.md)
 SECRET_NAME = re.compile(
-    r"(^|/)([^/]*\.env(\.[^/]*)?|env\.(prod|dev|stag|local|test)[^/]*|credentials/.*|"
+    r"(^|/)([^/]*\.env(\.[^/]*)?|env\.(prod|dev|stag|local|test)[^/]*|(credentials|secrets)/.*|"
+    r"id_(rsa|dsa|ecdsa|ed25519)[^/]*|"
     r"[^/]*\.(key|pem|p12|pfx|ppk|pk8|keystore|jks|kdbx)([.~_-][^/]*)?|"
     r"\.(netrc|pgpass|npmrc|pypirc|htpasswd|git-credentials|my\.cnf|dockercfg|vault[-_]?pass|boto|s3cfg)[^/]*|"
     r"([^/]*[._-])?(credentials?|secrets?|service[-_]?account|kubeconfig|passwords?|passwd|"
     r"(api|private|access)[._-]?keys?)([._-][^/]*)?|"
-    r"[^/]*(credentials?|secrets?|passwords?|apikeys?)\.(json|ya?ml|toml|ini|cfg|conf|txt|csv|xml|properties)|"
+    r"[^/]*(credentials?|secrets?|apikeys?)\.(json|ya?ml|toml|ini|cfg|conf|txt|csv|xml|properties)|"
     r"[^/]*\.tfvars(\.json)?|"
-    r"((access|refresh|auth|api|bot)[._-])?tokens?\.(json|txt|ya?ml))$", re.I)
-CODE = re.compile(r"\.(py|pyi|ipynb|tsx?|jsx?|mjs|cjs|go|rs|java|kt|rb|php|c|h|cc|cpp|hpp|cs|swift|scala|sh|bash|"
-                  r"md|rst|html|s?css|vue|svelte|sql|tf|proto)\Z", re.I)
+    r"(token|(access|refresh|auth|api|bot)[._-]tokens?)\.(json|txt|ya?ml))$", re.I)
+CODE = re.compile(
+    r"\.(py|pyi|ipynb|[cm]?[jt]sx?|go|rs|java|kts?|rb|php|c|h|cc|cpp|hpp|cs|m|mm|swift|scala|dart|lua|hs|exs?|erl|clj|"
+    r"jl|r|pl|nix|sh|bash|zsh|ps1|sql|tf|proto|graphql|md|mdx|rst|adoc|html?|s?css|less|vue|svelte|astro|erb|ejs|hbs|"
+    r"pug|"
+    r"twig|j2|jinja|snap|svg|png|jpe?g|gif|webp)\Z", re.I)
 NOT_SECRET = {".env.example", ".env.sample", ".env.template", ".env.dist", ".secrets.baseline"}
 # in a .git folder: judged elsewhere, or nothing of its own
 GIT_USUAL = {"objects", "hooks", "modules", "worktrees", "refs", "logs", "index", "HEAD", "ORIG_HEAD", "FETCH_HEAD",
@@ -178,8 +185,10 @@ def is_secret(path):
 
 
 def secret_entry(path, rel):
-    """Judged by name only: its own, or what a link points at."""
-    return is_secret(rel) or (os.path.islink(path) and is_secret(os.readlink(path)))
+    """Judged by name only: its own, or what a link points at, directly or at the end of a chain of links."""
+    if is_secret(rel) or not os.path.islink(path):
+        return is_secret(rel)
+    return is_secret(os.readlink(path)) or is_secret(os.sep.join(os.path.realpath(path).split(os.sep)[-2:]))
 
 
 def walk(top, onerror=None, follow=False):
@@ -334,16 +343,23 @@ def grab(d):
 
 
 def callers():
-    """This process and the ones it was started from."""
+    """This process, the ones it was started from, and its process group: `reset . | tail` runs `tail` beside it."""
     out, pid = set(), os.getpid()
-    while pid > 1 and pid not in out:
-        out.add(pid)
+    for p in glob.glob("/proc/[0-9]*"):
+        try:
+            if os.getpgid(int(os.path.basename(p))) == os.getpgrp():
+                out.add(int(os.path.basename(p)))
+        except OSError:
+            pass
+    seen = set()
+    while pid > 1 and pid not in seen:
+        seen.add(pid)
         try:
             with open("/proc/%d/stat" % pid, "rb") as fh:
                 pid = int(fh.read().rsplit(b")", 1)[1].split()[1])
         except (OSError, ValueError, IndexError):
             break
-    return out
+    return out | seen
 
 
 def users(d, but=()):
@@ -570,6 +586,9 @@ def snapshot_changes(root, common, tree):
             say("left out: %s (a secret file)" % rel)
         else:
             take.append(rel)
+    n = len(held) + len(set(state) | set(new)) - len(take) - len(drop)
+    if n:
+        say("the copy has %d file(s) NOT as they are in the live tree, named above" % n)
     live("update-index", "-z", "--force-remove", "--stdin", feed=zfeed(drop))
     live("update-index", "-z", "--add", "--replace", "--stdin", feed=zfeed(take))
     return text(git_in(tree, "-c", "user.name=keel", "-c", "user.email=keel@localhost", "commit-tree", "-p", "HEAD",
@@ -711,7 +730,7 @@ def finish(common, m):
     end = time.monotonic() + 2
     while True:
         if os.path.lexists(m["dir"]) and not marked(m["dir"], m["id"], common):
-            say("the command replaced its copy's folder; nothing deleted: %s" % m["dir"])
+            say("nothing deleted, the marker is gone or the folder is another one: %s" % m["dir"])
             return
         try:
             fd = grab(m["dir"])
@@ -884,7 +903,8 @@ def first_commit(root, common, fresh):
         except OSError:
             pass
 
-    keep("slow")  # a session start may be cut off in the next line; the ones after it then go without
+    if not fresh:
+        keep("slow")  # a session start may be cut off in the next line; the ones after it then go without
     have = (text(git(root, "rev-list", "--max-parents=0", "HEAD", check=False)).split() or [""])[-1]
     keep(have)
     return have
@@ -1169,7 +1189,9 @@ def borrows(git_dir):
 def borrowed(root, common, budget):
     """{folder whose object store is read by somebody: who}, as far as `list` knows the readers."""
     out = {p: "THE LIVE REPO" for p in borrows(common)}
-    for d in [x for x, _ in outside(root, common, budget)[0]] + [m["tree"] for m, bad in records(common) if not bad]:
+    near = subdirs(os.path.dirname(root))  # all of them: whether one is a copy of this project is no matter here
+    for d in near + [x for x, _ in outside(root, common, budget)[0]] \
+            + [m["tree"] for m, bad in records(common) if not bad]:
         for p in borrows(os.path.join(d, ".git")):
             out.setdefault(p, d)
     return out
@@ -1192,11 +1214,11 @@ class Known:
 
 def mentions(root, start):
     """[(file, text)] for every place in the live tree's reports and prose where the path `start` begins; the text
-    runs to the end of the line. Files with a secret name are not opened."""
+    runs to the end of the line or the next quote. Files with a secret name are not opened."""
     def files(*args):
         return zlist(git(root, "ls-files", "-z", "-c", "-o", *args, check=False))
 
-    out = []
+    out = set()
     prose = [f for f in files("--exclude-standard") if f.lower().endswith((".md", ".txt", ".json", ".html", ".csv"))]
     for f in sorted(set(prose + files("--", "reports", "docs"))):
         p = os.path.join(root, f)
@@ -1206,7 +1228,7 @@ def mentions(root, start):
             with open(p, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as body:
                 at = body.find(start)
                 while at >= 0:
-                    out.append((f, body[at:at + 4096].split(b"\n")[0]))
+                    out.add((f, re.split(rb"[\n\"]", body[at:at + 1024], 1)[0]))
                     at = body.find(start, at + 1)
         except (OSError, ValueError):  # ValueError: an empty file
             pass
@@ -1350,6 +1372,8 @@ def check_copy(m, known):
     beside = ["A REPOSITORY BESIDE ITS TREE (look at its history by hand) " + own] if os.path.lexists(own) else []
     if os.path.islink(m["tree"]) or not os.path.isdir(m["tree"]):
         return beside + ["ITS TREE IS GONE OR A LINK " + m["tree"]] + check_files(m["dir"], known, (MARKER, LOCK, BASE))
+    named = set(cited_in(m["dir"], known)) - set(cited_in(m["tree"], known))
+    beside += ["NAMED AS EVIDENCE in %s: %s" % (f, m["dir"]) for f in sorted(named)]
     return beside + check_one(m["tree"], known, os.path.join(m["dir"], BASE)) \
         + check_files(m["dir"], known, (MARKER, LOCK, BASE, m["name"]))
 

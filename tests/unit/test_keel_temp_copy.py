@@ -397,6 +397,7 @@ def test_a_committed_secret_comes_in_its_committed_version(box):
     r = box("run", "--with-changes", "--", "sh", "-c",
             "cat secrets.json; ls plain.txt; git log --all -p | grep LIVEVALUE")
     assert r.stdout == "committed\n" and "plain.txt (a secret file)" in r.stderr, r.stdout + r.stderr
+    assert "has 2 file(s) NOT as they are" in r.stderr
     assert "committed version used: secrets.json" in r.stderr and "left out: secrets.json" not in r.stderr
     (box.repo / "secrets.json").unlink()
     assert "deleted there" in box("run", "--with-changes", "--", "true").stderr
@@ -410,7 +411,8 @@ def test_a_committed_secret_comes_in_its_committed_version(box):
                                   "client_secret.json", "db-secrets.yaml", "prod.secrets.yml", "aws_credentials",
                                   "my-service-account.json", "credentials/prod.json", ".env.d/x", ".vault_pass",
                                   ".my.cnf", ".dockercfg", "kubeconfig", "token.json", "server.pk8", ".env.py",
-                                  "secrets/README.md", "a/.ssh/config", "apikey.txt", "api_key.txt", "private_key.json",
+                                  "secrets/README.md", "secrets/x.py", "a/secrets/x", "a/.ssh/config", "apikey.txt",
+                                  "api_key.txt", "private_key.json",
                                   "password.txt", "passwords.csv", "clientSecret.json", "awsCredentials.json",
                                   "prod.tfvars", ".aws/config", ".kube/config", ".docker/config.json", "env.prod.sh",
                                   "secrets.sh", "conf/credentials.php"])
@@ -421,12 +423,15 @@ def test_names_that_count_as_secret(name):
 @pytest.mark.parametrize("name", [".env.example", "keys.py", "environment.md", "secretary.md", "docs/security.md",
                                   "src/credentials.py", "monkey", "env.test.ts", "tokenizer.json", ".env.sample",
                                   "docs/client-secrets.md", "src/credentials/main.go", ".secrets.baseline",
-                                  "hooks/scan-secrets.sh", "env.sh", "docker/Dockerfile", "keyboard.json"])
+                                  "hooks/scan-secrets.sh", "env.sh", "docker/Dockerfile", "keyboard.json",
+                                  "src/secrets/manager.py", "lib/api_key.ex", "views/password.ejs", "id_rsa_test.go",
+                                  "locales/resetPassword.json", "design/tokens.json", ".aws/task-definition.json",
+                                  "img/password.svg"])
 def test_names_that_do_not(name):
     assert not tc.is_secret(name)
 
 
-@pytest.mark.parametrize("what", [".env", "big", "big2", "big3", "alias"])
+@pytest.mark.parametrize("what", [".env", "big", "big2", "big3", "big4", "alias", "hop"])
 def test_a_secret_cannot_be_linked_either(box, what):
     for d in ("big/deep", "big2/secrets"):
         (box.repo / d).mkdir(parents=True)
@@ -434,6 +439,9 @@ def test_a_secret_cannot_be_linked_either(box, what):
     (box.repo / "big/deep/.env").write_text("K=1")
     (box.repo / "big2/secrets/x").write_text("K=1")
     (box.repo / "alias").symlink_to(".env")
+    (box.repo / "hop").symlink_to("alias")
+    (box.repo / "big4/deep/.gnupg").mkdir(parents=True)
+    (box.repo / "big4/deep/.gnupg/ring").write_text("K=1")
     (box.repo / "big3").mkdir()
     (box.repo / "big3/ext").symlink_to(box.repo / "big")
     (box.repo / "big3/loop").symlink_to(box.repo / "big3")
@@ -687,14 +695,20 @@ def test_drop_refuses_while_another_clone_reads_its_history(box):
 @pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc")
 def test_drop_and_reset_refuse_while_a_process_stands_in_it(box):
     copy = box("new").stdout.strip()
-    p = subprocess.Popen(["sleep", "60"], cwd=copy)
+    p = subprocess.Popen(["sleep", "60"], cwd=copy, start_new_session=True)
     got = [box(cmd, copy) for cmd in ("drop", "reset")]
     p.kill(), p.wait()
     for r in got:
         assert r.returncode == tc.TOOL_FAILED and "stands in it" in r.stderr
     # … but the shell that asks for the reset may stand there
     r = subprocess.run(["sh", "-c", '"$@"; exit $?', "sh"] + box.cmd("reset", "."), cwd=copy, env=box.env)
-    assert r.returncode == 0 and box("drop", copy).returncode == 0
+    assert r.returncode == 0, r.stderr
+    # … and so may the other end of a pipe
+    (pathlib.Path(copy) / "junk").write_text("j")
+    r = subprocess.run(["sh", "-c", '"$@" 2>&1 | { cat; sleep 0.3; }', "sh"] + box.cmd("reset", "."), cwd=copy,
+                       env=box.env, stdout=subprocess.PIPE)
+    assert r.stdout == b"" and not (pathlib.Path(copy) / "junk").exists()
+    assert box("drop", copy).returncode == 0
 
 
 def test_a_copy_without_a_record_can_be_dropped_and_swept(box):
@@ -718,7 +732,7 @@ def test_only_looking_never_forgets_a_copy(box):
     """A sandbox with an empty /tmp of its own sees no copy; its `list` removed the records of all of them."""
     copy = box.leftover()
     copy, rec = copy / "my-proj", box.records()[0]
-    os.utime(str(rec), (1000, 1000))
+    os.utime(str(rec), (time.time() - 5 * 86400,) * 2)
     away = box.tmp / "away"
     os.rename(str(copy.parent), str(away))
     box("list"), box("check", str(away)), box("--hook", box.sid, CLAUDE_PROJECT_DIR=str(box.repo))
@@ -942,10 +956,15 @@ def test_the_first_commit_is_remembered_but_not_believed(box):
         assert tc.first_commit(root, common, False) == first
 
 
-def test_a_history_too_long_to_walk_costs_one_session_start_only(box):
+def test_a_history_too_long_to_walk_costs_one_session_start_only(box, monkeypatch):
     root, common = tc.repo_of(str(box.repo))
-    note = box.repo / ".git/keel/first-commit"
-    note.parent.mkdir(exist_ok=True)
+    note, real, during = box.repo / ".git/keel/first-commit", tc.git, []
+    monkeypatch.setattr(tc, "git", lambda cwd, *a, **kw: (
+        a[0] == "rev-list" and during.append(note.exists() and note.read_text())) or real(cwd, *a, **kw))
+    tc.first_commit(root, common, True)  # Ctrl-C in a `list` must not leave the note
+    note.unlink()
+    tc.first_commit(root, common, False)
+    assert during == [False, "slow\n"]
     note.write_text("slow\n")  # what a start leaves that was cut off in the walk
     c = hand_copy(box, box.repo.parent / "second")
     names = {"src", "CLAUDE.md"}
@@ -1096,12 +1115,49 @@ def test_evidence_is_found_by_the_files_real_name(box):
     (box.repo / "docs").mkdir()
     (box.repo / "reports").mkdir()
     for n in ("docs/secrets-policy.md", "reports/monkey.keys.md", "reports/empty", "docs/.netrc",
-              "reports/tokens.json"):
+              "reports/token.json"):
         (box.repo / n).write_text("" if n.endswith("empty") else "see `%s/x`, %s\n" % (path, path))
     out = box("check", path).stdout
     assert "docs/secrets-policy.md" in out and "reports/monkey.keys.md" in out
-    assert ".netrc" not in out and "tokens.json" not in out
+    assert ".netrc" not in out and "token.json" not in out
     assert "NAMED AS EVIDENCE" not in box("check", str(other)).stdout
+    for n in ("docs/secrets-policy.md", "reports/monkey.keys.md"):
+        (box.repo / n).write_text("see %s/x\n" % os.path.realpath(str(other)))
+    assert "NAMED AS EVIDENCE" not in box("check", path).stdout
+
+
+def test_evidence_is_not_looked_for_behind_a_link_to_a_secret(box):
+    c = hand_copy(box, box.pad / "a")
+    (box.repo / ".env").write_text("X=%s\n" % os.path.realpath(str(c)))
+    (box.repo / "docs").mkdir()
+    (box.repo / "docs/hop").symlink_to("../.env")
+    (box.repo / "docs/z.md").symlink_to("hop")
+    assert "NAMED AS EVIDENCE" not in box("check", str(c)).stdout
+
+
+def test_a_huge_line_of_paths_costs_little_memory(box):
+    (box.repo / "reports").mkdir()
+    (box.repo / "reports/r.json").write_text(json.dumps(["/tmp/x/f%d" % (i % 50) for i in range(20000)]))
+    got = tc.mentions(str(box.repo), b"/tmp/x")
+    assert len(got) == 50 and ("reports/r.json", b"/tmp/x/f7") in got
+
+
+def test_a_report_that_names_the_folder_around_the_tree_counts(box):
+    copy = pathlib.Path(box("new").stdout.strip())
+    (box.repo / "reports").mkdir()
+    (box.repo / "reports/r.md").write_text("evidence in %s\n" % copy.parent)
+    assert "NAMED AS EVIDENCE in reports/r.md" in box("check", str(copy)).stdout
+
+
+@pytest.mark.parametrize("note", ["", "slow\n"])
+def test_a_clone_beside_the_repo_that_reads_a_copy_is_always_seen(box, note):
+    copy = box("new").stdout.strip()
+    git(box.tmp, "clone", "-q", "--shared", copy, str(box.repo.parent / "reader"))
+    if note:
+        (box.repo / ".git/keel/first-commit").write_text(note)
+    assert "NEEDS ITS GIT HISTORY" in box("check", copy).stdout
+    r = box("drop", copy)
+    assert r.returncode == tc.TOOL_FAILED and "reads its git history" in r.stderr and os.path.isdir(copy)
 
 
 def test_check_sees_the_submodules_of_a_worktree(box):
