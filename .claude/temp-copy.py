@@ -10,7 +10,8 @@ copies under /tmp, one of them wrote 69 GB in an hour, and another project's age
                                              128+n = this tool was stopped by signal n)
   temp-copy.py new [options]                 a copy for several steps; prints its path. Whoever makes it drops it
   temp-copy.py reset <copy>                  back to its starting state, git settings and history included: one tree
-                                             serves a whole round of "remove one change → show the break"
+                                             serves a whole round of "remove one change → show the break". Stop
+                                             what you started in it first: a job of the same script is not noticed
   temp-copy.py drop <copy>                   delete it, with everything in it
   temp-copy.py list [--check] [--all]        every copy and temp folder of this project outside its own tree,
                                              hand-made ones too: size, last change, who made it, is that session
@@ -101,7 +102,8 @@ GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_
 # Secret whatever its suffix says …
 SECRET = re.compile(r"(^secrets/.|(^|/)(\.(ssh|gnupg)/.|\.aws/(config|credentials)|\.kube/config|"
                     r"\.docker/config\.json$|"
-                    r"\.env[^/]*(/|$)|(env\.[^/]+|secrets?|credentials?)\.(sh|bash|zsh|ps1|php)$))", re.I)
+                    r"\.env[^/]*(/|$)|(env\.[^/]+|secrets?|credentials?)\.(sh|bash|zsh|ps1|php)$|"
+                    r"secrets/.*\.(sh|bash|zsh|ps1|sql|tf)$))", re.I)
 # … and by name, unless the suffix says source code, a picture or prose (env.test.ts, credentials.py, secrets-policy.md)
 SECRET_NAME = re.compile(
     r"(^|/)([^/]*\.env(\.[^/]*)?|env\.(prod|dev|stag|local|test)[^/]*|(credentials|secrets)/.*|"
@@ -111,13 +113,12 @@ SECRET_NAME = re.compile(
     r"([^/]*[._-])?(credentials?|secrets?|service[-_]?account|kubeconfig|passwords?|passwd|"
     r"(api|private|access)[._-]?keys?)([._-][^/]*)?|"
     r"[^/]*(credentials?|secrets?|apikeys?)\.(json|ya?ml|toml|ini|cfg|conf|txt|csv|xml|properties)|"
-    r"[^/]*\.tfvars(\.json)?|"
+    r"[^/]*passwords?\.(txt|csv)|[^/]*\.tfvars(\.json)?|"
     r"(token|(access|refresh|auth|api|bot)[._-]tokens?)\.(json|txt|ya?ml))$", re.I)
 CODE = re.compile(
     r"\.(py|pyi|ipynb|[cm]?[jt]sx?|go|rs|java|kts?|rb|php|c|h|cc|cpp|hpp|cs|m|mm|swift|scala|dart|lua|hs|exs?|erl|clj|"
     r"jl|r|pl|nix|sh|bash|zsh|ps1|sql|tf|proto|graphql|md|mdx|rst|adoc|html?|s?css|less|vue|svelte|astro|erb|ejs|hbs|"
-    r"pug|"
-    r"twig|j2|jinja|snap|svg|png|jpe?g|gif|webp)\Z", re.I)
+    r"pug|twig|j2|jinja|snap|svg|png|jpe?g|gif|webp)\Z", re.I)
 NOT_SECRET = {".env.example", ".env.sample", ".env.template", ".env.dist", ".secrets.baseline"}
 # in a .git folder: judged elsewhere, or nothing of its own
 GIT_USUAL = {"objects", "hooks", "modules", "worktrees", "refs", "logs", "index", "HEAD", "ORIG_HEAD", "FETCH_HEAD",
@@ -1189,7 +1190,8 @@ def borrows(git_dir):
 def borrowed(root, common, budget):
     """{folder whose object store is read by somebody: who}, as far as `list` knows the readers."""
     out = {p: "THE LIVE REPO" for p in borrows(common)}
-    near = subdirs(os.path.dirname(root))  # all of them: whether one is a copy of this project is no matter here
+    # all folders beside the repo, and beside the main one when this is a worktree: a reader need not be a copy
+    near = subdirs(os.path.dirname(root)) + subdirs(os.path.dirname(os.path.dirname(common)))
     for d in near + [x for x, _ in outside(root, common, budget)[0]] \
             + [m["tree"] for m, bad in records(common) if not bad]:
         for p in borrows(os.path.join(d, ".git")):

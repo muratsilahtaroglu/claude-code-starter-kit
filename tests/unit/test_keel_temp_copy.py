@@ -412,6 +412,7 @@ def test_a_committed_secret_comes_in_its_committed_version(box):
                                   "my-service-account.json", "credentials/prod.json", ".env.d/x", ".vault_pass",
                                   ".my.cnf", ".dockercfg", "kubeconfig", "token.json", "server.pk8", ".env.py",
                                   "secrets/README.md", "secrets/x.py", "a/secrets/x", "a/.ssh/config", "apikey.txt",
+                                  "deploy/secrets/prod.sh", "deploy/secrets/dump.sql", "dbPassword.txt",
                                   "api_key.txt", "private_key.json",
                                   "password.txt", "passwords.csv", "clientSecret.json", "awsCredentials.json",
                                   "prod.tfvars", ".aws/config", ".kube/config", ".docker/config.json", "env.prod.sh",
@@ -703,6 +704,9 @@ def test_drop_and_reset_refuse_while_a_process_stands_in_it(box):
     # … but the shell that asks for the reset may stand there
     r = subprocess.run(["sh", "-c", '"$@"; exit $?', "sh"] + box.cmd("reset", "."), cwd=copy, env=box.env)
     assert r.returncode == 0, r.stderr
+    if shutil.which("setsid"):  # the same when the tool runs in a session of its own
+        r = subprocess.run(["sh", "-c", 'setsid -w "$@"; exit $?', "sh"] + box.cmd("reset", "."), cwd=copy, env=box.env)
+        assert r.returncode == 0
     # … and so may the other end of a pipe
     (pathlib.Path(copy) / "junk").write_text("j")
     r = subprocess.run(["sh", "-c", '"$@" 2>&1 | { cat; sleep 0.3; }', "sh"] + box.cmd("reset", "."), cwd=copy,
@@ -1155,7 +1159,9 @@ def test_a_clone_beside_the_repo_that_reads_a_copy_is_always_seen(box, note):
     git(box.tmp, "clone", "-q", "--shared", copy, str(box.repo.parent / "reader"))
     if note:
         (box.repo / ".git/keel/first-commit").write_text(note)
-    assert "NEEDS ITS GIT HISTORY" in box("check", copy).stdout
+    git(box.repo, "worktree", "add", "-q", "--detach", str(box.tmp / "far" / "wt"))
+    for cwd in (box.repo, box.tmp / "far" / "wt"):
+        assert "NEEDS ITS GIT HISTORY" in box("check", copy, cwd=cwd).stdout
     r = box("drop", copy)
     assert r.returncode == tc.TOOL_FAILED and "reads its git history" in r.stderr and os.path.isdir(copy)
 
