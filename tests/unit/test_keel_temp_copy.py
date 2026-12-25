@@ -124,12 +124,22 @@ def test_a_failure_of_the_tool_never_looks_like_the_commands(box, args):
     assert r.returncode == tc.TOOL_FAILED and r.stderr and box.copies() == [] and box.records() == []
 
 
-@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT])
 def test_a_signal_stops_the_command_and_still_deletes(box, sig):
     p = box.start("echo up; exec sleep 60")
     p.send_signal(sig)
     assert p.wait(timeout=20) == 128 + sig
     assert box.copies() == [] and box.records() == []
+
+
+def test_the_command_hears_the_signal_and_nohup_stays_in_force(box):
+    note = box.tmp / "note"
+    p = box.start("trap 'echo heard > %s; exit 0' TERM; echo up; while :; do sleep 0.1; done" % note)
+    p.send_signal(signal.SIGTERM)
+    assert p.wait(timeout=20) == 143 and note.read_text() == "heard\n"
+    p = box.start("echo up; sleep 1; echo end", preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN))
+    p.send_signal(signal.SIGHUP)
+    assert p.stdout.read() == b"end\n" and p.wait(timeout=20) == 0
 
 
 def test_a_command_that_ignores_the_signal_is_killed(box):
@@ -183,12 +193,67 @@ def test_kill_9_leaves_a_known_copy_that_the_next_run_deletes(box):
 
 def test_a_process_the_command_left_behind_keeps_the_copy(box):
     r = box("run", "--", "sh", "-c", "sleep 60 >/dev/null 2>&1 & echo $!")
-    assert r.returncode == 0 and "still runs in" in r.stderr and len(box.copies()) == 1
+    assert r.returncode == 0 and "still uses" in r.stderr and len(box.copies()) == 1
     assert box("sweep").stdout.startswith("deleted 0")
     os.kill(int(r.stdout), signal.SIGKILL)
     rec = json.loads(box.records()[0].read_text())
     wait_for(lambda: not tc.in_use(rec))
     assert box("sweep").stdout.startswith("deleted 1") and box.copies() == []
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc")
+@pytest.mark.parametrize("how", ["stands in it", "file open"])
+def test_a_process_that_holds_no_lock_is_seen_too(box, how):
+    """Python closes inherited files in what it starts, so the lock does not reach a grandchild."""
+    code = ("import subprocess; p = subprocess.Popen(['sleep', '60'], stdout=%s, stderr=subprocess.DEVNULL, cwd=%r); "
+            "print(p.pid)" % (("subprocess.DEVNULL", None) if how == "stands in it" else ("open('log', 'w')", "/")))
+    r = box("run", "--", sys.executable, "-c", code)
+    assert r.returncode == 0 and "still uses" in r.stderr and len(box.copies()) == 1, r.stdout + r.stderr
+    assert box("sweep").stdout.startswith("deleted 0")
+    os.kill(int(r.stdout), signal.SIGKILL)
+    wait_for(lambda: box("sweep").stdout.startswith("deleted 1"))
+
+
+def test_cleaning_up_never_replaces_the_commands_code(box):
+    r = box("run", "--", "sh", "-c", 'cd /; rm -rf "$(dirname "$KEEL_COPY")"; exit 3')
+    assert (r.returncode, box.copies(), box.records()) == (3, [], []), r.stderr
+
+
+def test_the_sweep_of_another_run_may_win_the_race(box, monkeypatch, capsys):
+    """Between closing its lock and taking it again, a run can lose its copy to another run's sweep."""
+    box.leftover()
+    root, common = tc.repo_of(str(box.repo))
+    m = tc.records(common)[0][0]
+    real, calls = tc.grab, []
+
+    def grab(d):
+        if not calls:
+            calls.append(d)
+            tc.delete(common, m)
+        return real(d)
+
+    monkeypatch.setattr(tc, "grab", grab)
+    tc.finish(common, m)
+    assert calls and capsys.readouterr().err == "" and box.copies() == [] and box.records() == []
+
+
+def test_a_very_deep_tree_is_deleted(box):
+    r = box("run", "--", sys.executable, "-c", "import os\nfor i in range(3000): os.mkdir('d'); os.chdir('d')")
+    assert (r.returncode, box.copies(), box.records()) == (0, [], []), r.stderr[-300:]
+
+
+def test_one_odd_copy_does_not_stop_the_others(box, monkeypatch):
+    box.leftover(), box.start("echo up; exec sleep 60").kill()
+    root, common = tc.repo_of(str(box.repo))
+    monkeypatch.setattr(tc, "grab", lambda d: 1 / 0)
+    gone, kept = tc.sweep(root, common)
+    assert gone == 0 and all("ZeroDivisionError" in why for _, why in kept)
+
+
+def test_pwd_is_the_copy(box):
+    code = "import os; print(os.environ['PWD'] == os.getcwd(), os.environ.get('OLDPWD'))"
+    r = box("run", "--", sys.executable, "-c", code, PWD=str(box.repo), OLDPWD=str(box.repo))
+    assert r.stdout == "True None\n"
 
 
 # ---------------------------------------------------------------- contents
@@ -265,12 +330,15 @@ def test_with_changes_takes_what_git_status_alone_would_miss(box):
     (box.repo / ".git/info").mkdir(exist_ok=True)
     (box.repo / ".git/info/exclude").write_text("private.txt\n")
     (box.repo / "private.txt").write_text("p\n")
+    (box.tmp / "my-ignores").write_text("mine.txt\n")
+    git(box.repo, "config", "core.excludesFile", str(box.tmp / "my-ignores"))
+    (box.repo / "mine.txt").write_text("m\n")
     git(box.repo, "init", "-q", "sub")
     before = git(box.repo, "status", "--porcelain")
     r = box("run", "--with-changes", "--", "sh", "-c",
-            "cat src/a.py n*.txt big/*; ls private.txt; git status --porcelain")
+            "cat src/a.py n*.txt big/*; ls private.txt mine.txt; git status --porcelain")
     assert r.stdout == "FIX = 3\nodd\nf\n", r.stdout + r.stderr
-    assert "sub/ (a repository of its own)" in r.stderr and "private" not in r.stderr.replace("'private.txt'", "")
+    assert "sub/ (a repository of its own)" in r.stderr and "left out: private" not in r.stderr
     assert git(box.repo, "status", "--porcelain") == before
 
 
@@ -283,23 +351,32 @@ def test_a_committed_secret_comes_in_its_committed_version(box):
     r = box("run", "--with-changes", "--", "sh", "-c",
             "cat secrets.json; ls plain.txt; git log --all -p | grep LIVEVALUE")
     assert r.stdout == "committed\n" and "plain.txt (a secret file)" in r.stderr, r.stdout + r.stderr
+    assert "committed version used: secrets.json" in r.stderr and "left out: secrets.json" not in r.stderr
+    (box.repo / "secrets.json").unlink()
+    assert "deleted there" in box("run", "--with-changes", "--", "true").stderr
 
 
 @pytest.mark.parametrize("name", [".env", ".env.prod", "a/prod.env", "x.pem", "x.key.bak", "id_ed25519", ".netrc",
                                   ".npmrc", "credentials", "aws/credentials.json", "secrets/x",
                                   "service-account-1.json", "service_account.json", "secret.yml",
-                                  "env.production", "X.PEM", "store.jks"])
+                                  "env.production", "X.PEM", "store.jks",
+                                  "prod.env.local", "app.env.bak", ".git-credentials", "gcp-credentials.json",
+                                  "client_secret.json", "db-secrets.yaml", "prod.secrets.yml", "aws_credentials",
+                                  "my-service-account.json", "credentials/prod.json", ".env.d/x", ".vault_pass",
+                                  ".my.cnf", ".dockercfg", "kubeconfig", "token.json", "server.pk8", ".env.py",
+                                  "secrets/README.md", "a/.ssh/config"])
 def test_names_that_count_as_secret(name):
     assert tc.is_secret(name)
 
 
 @pytest.mark.parametrize("name", [".env.example", "keys.py", "environment.md", "secretary.md", "docs/security.md",
-                                  "src/credentials.py", "monkey"])
+                                  "src/credentials.py", "monkey", "env.test.ts", "tokenizer.json", ".env.sample",
+                                  "docs/client-secrets.md", "src/credentials/main.go", ".secrets.baseline"])
 def test_names_that_do_not(name):
     assert not tc.is_secret(name)
 
 
-@pytest.mark.parametrize("what", [".env", "big", "big2", "alias"])
+@pytest.mark.parametrize("what", [".env", "big", "big2", "big3", "alias"])
 def test_a_secret_cannot_be_linked_either(box, what):
     for d in ("big/deep", "big2/secrets"):
         (box.repo / d).mkdir(parents=True)
@@ -307,6 +384,9 @@ def test_a_secret_cannot_be_linked_either(box, what):
     (box.repo / "big/deep/.env").write_text("K=1")
     (box.repo / "big2/secrets/x").write_text("K=1")
     (box.repo / "alias").symlink_to(".env")
+    (box.repo / "big3").mkdir()
+    (box.repo / "big3/ext").symlink_to(box.repo / "big")
+    (box.repo / "big3/loop").symlink_to(box.repo / "big3")
     r = box("run", "--link", what, "--", "true")
     assert r.returncode == tc.TOOL_FAILED and "neither copied nor linked" in r.stderr and box.copies() == []
 
@@ -413,12 +493,21 @@ def test_one_tree_serves_a_round_of_removals(box):
         (copy / "src/__pycache__").mkdir()
         git(copy, "add", "-A")
         git(copy, "commit", "-qm", "own %d" % i)
-        assert box("reset", str(copy / "src")).returncode == 0
+        r = box("reset", str(copy if i else copy.parent))
+        assert r.returncode == 0, r.stderr
         assert (copy / "src/a.py").read_text() == "FIX = 1\n" and not (copy / "junk").exists()
         assert not (copy / "src/__pycache__").exists() and (copy / ".venv").is_symlink()
     assert len(box.copies()) == 1
+    (copy / "junk").write_text("j")
+    assert box("reset", ".", cwd=copy).returncode == 0 and not (copy / "junk").exists()
+    assert "1" in box("list", cwd=copy).stdout.split("\n")[0]
+    for cmd in (("run", "--", "true"), ("new",)):  # a copy of a copy would lose its history with the first one
+        r = box(*cmd, cwd=copy)
+        assert r.returncode == tc.TOOL_FAILED and "temporary copy itself" in r.stderr
     r = box("drop", ".", cwd=copy)
-    assert r.returncode == tc.TOOL_FAILED and copy.exists()  # not under the shell's feet
+    assert r.returncode == tc.TOOL_FAILED and "stands inside" in r.stderr and copy.exists()
+    r = box("drop", str(copy / "src/a.py"))
+    assert r.returncode == tc.TOOL_FAILED and copy.exists()  # it names a file, not the copy
     assert box("drop", str(copy)).returncode == 0 and box.copies() == [] and box.records() == []
 
 
@@ -441,17 +530,23 @@ def test_drop_and_reset_wait_for_a_running_command(box):
     p.wait(timeout=20)
 
 
-def test_reset_undoes_what_hides_from_git(box):
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_reset_undoes_what_hides_from_git(box, flag):
     copy = pathlib.Path(box("new").stdout.strip())
-    git(copy, "update-index", "--assume-unchanged", "src/a.py")
+    git(copy, "checkout", "-q", "-b", "elsewhere")
+    git(copy, "update-index", flag, "src/a.py")
     (copy / "src/a.py").write_text("hidden\n")
     (copy / ".git/info/exclude").write_text("ignored-junk\n")
+    (copy / ".git/info/attributes").write_text("*.py text eol=crlf\n")
+    (copy / ".git/info/sparse-checkout").write_text("/README.md\n")
+    git(copy, "config", "core.sparseCheckout", "true")
+    git(copy, "config", "core.autocrlf", "true")
     (copy / "ignored-junk").write_text("j")
     git(copy, "init", "-q", "nested")
-    git(copy, "checkout", "-q", "-b", "elsewhere")
     assert box("reset", str(copy)).returncode == 0
-    assert (copy / "src/a.py").read_text() == "FIX = 1\n"
+    assert (copy / "src/a.py").read_bytes() == b"FIX = 1\n" and (copy / "Makefile").exists()
     assert not (copy / "ignored-junk").exists() and not (copy / "nested").exists()
+    assert git(copy, "branch", "--list", "elsewhere") == "" and git(copy, "status", "--porcelain") == ""
 
 
 def test_reset_keeps_the_uncommitted_changes_the_copy_started_with(box):
@@ -462,22 +557,88 @@ def test_reset_keeps_the_uncommitted_changes_the_copy_started_with(box):
     assert box("reset", str(copy)).returncode == 0 and (copy / "src/a.py").read_text() == "FIX = 2\n"
 
 
-@pytest.mark.parametrize("how", ["no .git", ".git is a link", "tree is a link"])
-def test_reset_never_touches_another_repository(box, how):
-    """Without a .git of its own, git would climb to a repository above; through a link it would clean that one."""
+@pytest.mark.parametrize("how", ["no .git", ".git is a link", "tree is a link", "core.worktree", "config.worktree",
+                                 "index is a link", "exclude is a link"])
+@pytest.mark.parametrize("victim", ["the live project", "another repository"])
+def test_reset_never_touches_another_repository(box, how, victim):
+    """Found in review: `core.worktree` in the copy's settings made `reset` empty the live project."""
     git(box.tmp, "init", "-q")
-    other = hand_copy(box, box.tmp / "other")
+    other = box.repo if victim == "the live project" else hand_copy(box, box.tmp / "other")
     (other / "precious").write_text("p")
-    (box.repo / "precious").write_text("p")
+    (other / "staged").write_text("s")
+    git(other, "add", "staged")
+    (other / "src/a.py").write_text("EDIT\n")
+    (other / ".git/info").mkdir(exist_ok=True)
+    (other / ".git/info/exclude").write_text("mine\n")
+    (box.repo / ".venv").mkdir()
     copy = pathlib.Path(box("new").stdout.strip())
-    ours, theirs = (copy, other) if how == "tree is a link" else (copy / ".git", other / ".git")
-    shutil.rmtree(str(ours))
-    if how != "no .git":
-        ours.symlink_to(theirs)
+    before = git(other, "status", "--porcelain")
+    ours, theirs = {"tree is a link": (copy, other), "index is a link": (copy / ".git/index", other / ".git/index"),
+                    "exclude is a link": (copy / ".git/info/exclude", other / ".git/info/exclude")
+                    }.get(how, (copy / ".git", other / ".git"))
+    if how == "core.worktree":
+        git(copy, "config", "core.worktree", str(other))
+    elif how == "config.worktree":
+        git(copy, "config", "extensions.worktreeConfig", "true")
+        (copy / ".git/config.worktree").write_text("[core]\n\tworktree = %s\n" % other)
+    else:
+        shutil.rmtree(str(ours)) if ours.is_dir() else ours.unlink()
+        if how != "no .git":
+            ours.symlink_to(theirs)
     r = box("reset", str(copy.parent))
-    assert r.returncode == tc.TOOL_FAILED and "no repository of its own" in r.stderr
-    assert (other / "precious").exists() and (box.repo / "precious").exists()
+    assert r.returncode == 0 and (copy / "src/a.py").read_text() == "FIX = 1\n" and not copy.is_symlink(), r.stderr
+    assert (other / "precious").exists() and (other / "src/a.py").read_text() == "EDIT\n"
+    assert git(other, "status", "--porcelain") == before
+    assert (other / ".git/info/exclude").read_text() == "mine\n"
     assert box("drop", str(copy.parent)).returncode == 0 and (other / "precious").exists() and box.copies() == []
+
+
+def test_reset_says_when_the_starting_state_is_gone(box):
+    copy = pathlib.Path(box("new").stdout.strip())
+    shutil.rmtree(str(copy.parent / tc.BASE))
+    (copy / "work").write_text("w")
+    r = box("reset", str(copy))
+    assert r.returncode == tc.TOOL_FAILED and "starting state is gone" in r.stderr and (copy / "work").exists()
+
+
+def test_drop_refuses_while_another_clone_reads_its_history(box):
+    copy = box("new").stdout.strip()
+    git(box.tmp, "clone", "-q", "--shared", copy, str(box.pad / "b"))
+    r = box("drop", copy)
+    assert r.returncode == tc.TOOL_FAILED and "reads its git history" in r.stderr and os.path.isdir(copy)
+    assert box("drop", copy, "--force").returncode == 0 and not os.path.isdir(copy)
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc")
+def test_drop_refuses_while_a_shell_stands_in_it(box):
+    copy = box("new").stdout.strip()
+    p = subprocess.Popen(["sleep", "60"], cwd=copy)
+    r = box("drop", copy)
+    p.kill(), p.wait()
+    assert r.returncode == tc.TOOL_FAILED and "stands in it" in r.stderr
+    assert box("drop", copy).returncode == 0
+
+
+def test_a_copy_without_a_record_can_be_dropped_and_swept(box):
+    copy = box("new").stdout.strip()
+    box.records()[0].unlink()
+    assert "Made with this tool: 1" in box("list").stdout
+    assert box("drop", copy).returncode == 0 and not os.path.isdir(copy)
+    left = box.leftover()
+    box.records()[0].unlink()
+    assert box("sweep").stdout.startswith("deleted 1") and not left.exists()
+
+
+def test_only_looking_never_forgets_a_copy(box):
+    """A sandbox with an empty /tmp of its own sees no copy; its `list` removed the records of all of them."""
+    copy, rec = pathlib.Path(box("new").stdout.strip()), box.records()[0]
+    os.utime(str(rec), (1000, 1000))
+    away = box.tmp / "away"
+    os.rename(str(copy.parent), str(away))
+    box("list"), box("check", str(away)), box("--hook", box.sid, CLAUDE_PROJECT_DIR=str(box.repo))
+    assert rec.exists()
+    box("sweep")
+    assert not rec.exists()
 
 
 # ---------------------------------------------------------------- sweep
@@ -492,6 +653,7 @@ def test_sweep_never_deletes_a_new_copy(box):
 
 @pytest.mark.parametrize("change", [{"id": "forged"}, {"common": "/elsewhere"}, {"kind": "other"},
                                     {"name": "../../victim"}, {"name": ".."}, {"name": ""}, {"name": 3}, {"links": "x"},
+                                    {"links": ["/abs"]}, {"links": ["../x"]}, {"links": ["a/../../x"]}, {"links": [3]},
                                     {"root": None}])
 def test_sweep_needs_a_sound_marker(box, change):
     victim = box.tmp / "victim"
@@ -500,6 +662,8 @@ def test_sweep_needs_a_sound_marker(box, change):
     good = json.loads((copy / tc.MARKER).read_text())
     box.mark(copy, **change)
     assert "deleted 0; kept 1" in box("sweep").stdout and copy.exists() and victim.exists()
+    for cmd in ("drop", "reset"):
+        assert box(cmd, str(copy)).returncode == tc.TOOL_FAILED and copy.exists() and victim.exists()
     box.mark(copy, **good)
     assert box("sweep").stdout.startswith("deleted 1") and not copy.exists()
 
@@ -511,20 +675,23 @@ def test_a_record_of_another_machine_is_left_alone(box):
     assert "another machine" in r.stdout and copy.exists() and rec.exists()
 
 
-@pytest.mark.parametrize("where", ["victim", "the project", "its parent", "a link to a copy"])
+@pytest.mark.parametrize("where", ["victim", "the project", "its parent", "a link to a copy", "another name"])
 def test_a_record_that_points_elsewhere_deletes_nothing(box, where):
     copy, rec = box.leftover(), box.records()[0]
-    victim = box.tmp / "keel-copies" / copy.name  # as convincing as it gets: right names, a copied marker
+    victim = box.tmp / "keel-copies" / copy.name  # as convincing as it gets: the right folder names
     victim.mkdir(parents=True)
     (victim / "precious").write_text("p")
-    target = {"victim": victim, "the project": box.repo, "its parent": box.repo.parent}.get(where)
+    named = box.tmp / "keel-copies" / "1225-120000-abcdef"  # … or a copied marker in a folder of another name
+    shutil.copytree(str(copy), str(named), symlinks=True)
+    target = {"victim": victim, "the project": box.repo, "its parent": box.repo.parent,
+              "another name": named}.get(where)
     if where == "a link to a copy":
         target = box.tmp / "l" / "keel-copies" / copy.name
         target.parent.mkdir(parents=True)
         target.symlink_to(copy)
     rec.write_text(json.dumps(dict(json.loads(rec.read_text()), dir=str(target))))
-    assert "deleted 0; kept 1" in box("sweep").stdout
-    assert (victim / "precious").exists() and (box.repo / "src/a.py").exists() and copy.exists()
+    assert "kept 1" in box("sweep").stdout and (target.is_symlink() or target.exists())
+    assert (victim / "precious").exists() and (box.repo / "src/a.py").exists() and named.exists()
 
 
 def test_a_marker_that_holds_the_live_project_deletes_nothing(box):
@@ -551,8 +718,17 @@ def test_a_damaged_record_does_not_stop_the_tool(box, junk):
     assert r.returncode == 0 and copy.exists(), r.stderr
     for cmd in ("list", "sweep"):
         assert box(cmd).returncode == 0
-    if junk != '{"dir": "relative"}':
-        assert "made with this tool, record lost" in box("list").stdout
+    assert str(copy) in box("list").stdout
+
+
+def test_a_project_folder_with_pattern_signs(box):
+    os.rename(str(box.repo), str(box.repo.parent / "a[b] c"))
+    box.repo = box.repo.parent / "a[b] c"
+    copy = box("new").stdout.strip()
+    assert "Made with this tool: 1" in box("list").stdout
+    box.records()[0].write_text("{}")
+    assert "unreadable record" in box("list").stdout
+    assert box("drop", copy).returncode == 0
 
 
 def test_two_runs_at_once_do_not_disturb_each_other(box):
@@ -598,6 +774,56 @@ def test_list_finds_every_place_says_who_and_deletes_nothing(box):
         assert part not in out
     assert (box.pad / "a").exists() and (box.repo.parent / "old copy").exists()
     assert "no running process seen" in box("list").stdout
+
+
+def test_list_measures_the_tools_own_copies(box):
+    copy = pathlib.Path(box("new").stdout.strip())
+    (copy / "blob").write_bytes(os.urandom(3 * 10 ** 6))
+    out = box("list").stdout
+    row = [x for x in out.split("\n") if str(copy) in x][0]
+    assert " · new · 3 MB · made " in row and "session 11111111 (this one) · nothing uses it" in row, out
+    assert "Total: 3 MB" in out
+
+
+def test_the_live_project_is_no_copy_of_its_worktree(box):
+    wt = box.repo.parent / "beside"
+    git(box.repo, "worktree", "add", "-q", "--detach", str(wt))
+    assert "Not made with it (never deleted by it): 0" in box("list", cwd=wt).stdout
+
+
+def test_claude_codes_own_temp_folder_is_no_copy(box):
+    os.rename(str(box.repo), str(box.repo.parent / "claude"))
+    box.repo = box.repo.parent / "claude"
+    box.pad.mkdir(parents=True)
+    out = box("list").stdout  # the machine's own /tmp is looked at too, so no count here
+    assert "Not made with it" in out and "/claude-%d · " % os.getuid() not in out
+
+
+def test_the_session_start_never_waits_for_a_pipe_or_a_slow_git(box):
+    sib = box.repo.parent / "sib"
+    sib.mkdir()
+    os.mkfifo(str(sib / "CLAUDE.md"))
+    r = box("--hook", box.sid, CLAUDE_PROJECT_DIR=str(box.repo))  # Box stops waiting after 60 s
+    assert r.returncode == 0
+    fake = box.tmp / "bin"
+    fake.mkdir()
+    (fake / "git").write_text("#!/bin/sh\nexec sleep 30\n")
+    (fake / "git").chmod(0o755)
+    t = time.monotonic()
+    r = subprocess.run(box.cmd("--hook", box.sid), cwd=str(box.repo), stdout=subprocess.DEVNULL,
+                       env=dict(box.env, PATH=str(fake) + os.pathsep + box.env["PATH"]))
+    assert r.returncode == 0 and time.monotonic() - t < 20
+
+
+def test_the_first_commit_is_remembered_but_not_believed(box):
+    root, common = tc.repo_of(str(box.repo))
+    first = git(box.repo, "rev-parse", "HEAD")
+    assert tc.first_commit(root, common, False) == first
+    note = box.repo / ".git/keel/first-commit"
+    assert note.read_text().strip() == first
+    for junk in ("", "x", "0" * 40):
+        note.write_text(junk)
+        assert tc.first_commit(root, common, False) == first
 
 
 def test_thousands_of_copies_do_not_slow_the_session_start_down(box, monkeypatch):
@@ -667,7 +893,11 @@ def test_check_is_silent_when_every_file_is_in_a_commit(box):
 @pytest.mark.parametrize("case,word", [("file", "IN NO COMMIT"), ("commit", "ONLY IN ITS OWN HISTORY"),
                                        ("stash", "ONLY IN ITS OWN HISTORY"), ("staged", "STAGED"),
                                        ("loose", "IN NO COMMIT"), ("nested", "NESTED REPOSITORY"),
-                                       ("report", "NAMED AS EVIDENCE in reports/r.md"), ("unreadable", "NOT READABLE")])
+                                       ("report", "NAMED AS EVIDENCE in reports/r.md"), ("unreadable", "NOT READABLE"),
+                                       ("ignored report", "NAMED AS EVIDENCE in reports/local/r.log"),
+                                       ("unreadable folder", "NOT READABLE"), ("file named venv", "IN NO COMMIT"),
+                                       ("rebase", "OF ITS OWN IN .git"), ("rules", "OF ITS OWN IN .git"),
+                                       ("lfs", "OF ITS OWN IN .git")])
 def test_check_names_what_would_be_lost(box, case, word):
     c = hand_copy(box, box.pad / "a")
     f = c / "src/a.py"
@@ -693,13 +923,59 @@ def test_check_names_what_would_be_lost(box, case, word):
         (box.repo / "reports").mkdir()
         (box.repo / "reports/r.md").write_text("probe: `%s/x.py`\n" % os.path.realpath(str(c)))
         git(box.repo, "add", "-A")
-    if case == "unreadable":
+    if case == "ignored report":
+        (box.repo / ".gitignore").write_text("reports/local/\n")
+        (box.repo / "reports/local").mkdir(parents=True)
+        (box.repo / "reports/local/r.log").write_text("probe: %s\n" % os.path.realpath(str(c)))
+    if case.startswith("unreadable"):
         if os.getuid() == 0:
             pytest.skip("root reads everything")
-        f.chmod(0)
+        (f.parent if "folder" in case else f).chmod(0)
+    if case == "file named venv":
+        (c / "venv").write_text("my notes\n")
+    if case in ("rebase", "rules", "lfs"):
+        p = c / ".git" / {"rebase": "rebase-merge/done", "rules": "info/exclude", "lfs": "lfs/objects/ab/x"}[case]
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("own\n")
     r = box("check", str(c))
+    listed = box("list", "--check").stdout
+    (c / "src").chmod(0o755)
     assert r.returncode == 1 and word in r.stdout, r.stdout + r.stderr
+    assert "KEEP OR LOOK" in listed
+
+
+def test_check_of_a_tools_copy_covers_all_that_drop_deletes(box):
+    (box.repo / ".venv").mkdir()
+    copy = pathlib.Path(box("new").stdout.strip())
+    for d in (copy, copy.parent, copy / "src"):
+        assert box("check", str(d)).stdout == ""
+    assert "every file is in a commit" in box("list", "--check").stdout
+    (copy.parent / "notes.txt").write_text("results\n")  # what `> ../notes.txt` leaves
+    for d in (copy, copy.parent, copy / "src"):
+        assert "IN NO COMMIT" in box("check", str(d)).stdout
     assert "KEEP OR LOOK" in box("list", "--check").stdout
+
+
+def test_check_from_inside_a_copy_compares_with_the_live_project(box):
+    """Two copies with the same uncommitted file called each other safe."""
+    (box.repo / "new.txt").write_text("NEW\n")
+    a, x = (box("new", "--with-changes").stdout.strip() for _ in range(2))
+    (box.repo / "new.txt").unlink()
+    for cwd in (box.repo, x):
+        assert "IN NO COMMIT" in box("check", a, cwd=cwd).stdout
+
+
+def test_check_judges_names_below_the_folder_only(box):
+    c = hand_copy(box, box.pad / "secrets" / "a")
+    r = box("check", str(c))
+    assert (r.returncode, r.stdout) == (0, ""), r.stdout
+
+
+def test_check_climbs_to_no_repository_above(box):
+    git(box.tmp, "init", "-q")
+    c = hand_copy(box, box.pad / "a")
+    (c / ".git/HEAD").write_text("broken")
+    assert "ITS GIT HISTORY CANNOT BE READ" in box("check", str(c)).stdout
 
 
 def test_check_sees_history_that_no_branch_shows(box):
@@ -721,7 +997,7 @@ def test_check_sees_history_that_no_branch_shows(box):
     out = box("check", str(unborn)).stdout
     assert "STAGED" in out and "ONLY IN ITS OWN HISTORY" in out
     (c / ".git/HEAD").write_text("broken")
-    assert "CANNOT BE READ" in box("check", str(c)).stdout
+    assert "ITS GIT HISTORY CANNOT BE READ" in box("check", str(c)).stdout
 
 
 def test_check_sees_packed_history(box):

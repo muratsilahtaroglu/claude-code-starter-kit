@@ -6,10 +6,11 @@ test needs a second tree, and nobody owned deleting it. Field: five sessions hel
 copies under /tmp, one of them wrote 69 GB in an hour, and another project's agent found it.
 
   temp-copy.py run [options] -- <command…>   copy → run the command inside → delete, also after an error,
-                                             Ctrl-C or a kill. Exit code = the command's (125 = this tool failed)
+                                             Ctrl-C or a kill. Exit code = the command's (125 = this tool failed,
+                                             128+n = this tool was stopped by signal n)
   temp-copy.py new [options]                 a copy for several steps; prints its path. Whoever makes it drops it
-  temp-copy.py reset <copy>                  back to its starting state: one tree serves a whole round of
-                                             "remove one change → show the break", no new copy per change
+  temp-copy.py reset <copy>                  back to its starting state, git settings and history included: one tree
+                                             serves a whole round of "remove one change → show the break"
   temp-copy.py drop <copy>                   delete it, with everything in it
   temp-copy.py list [--check] [--all]        every copy and temp folder of this project outside its own tree,
                                              hand-made ones too: size, last change, who made it, is that session
@@ -20,13 +21,15 @@ copies under /tmp, one of them wrote 69 GB in an hour, and another project's age
 
 Options of run/new: --base <commit> (default HEAD) · --with-changes (add the uncommitted edits and new files
 of the live tree) · --link <path> (link one more git-ignored path) · --no-link (not even .venv/node_modules).
+Called from inside a copy, reset/drop/list/sweep/check work for the live project; run/new refuse, because a copy of a
+copy would lose its history with the first one.
 
 What a copy is: a `git clone --shared` with NO remote: own index, stash, branches and config, next to no
 space for history, and a `git push` inside it goes nowhere. Do not commit work there that you want to keep.
   - .venv, venv and node_modules are LINKED: installing a package in the copy changes the live one. Other
     git-ignored files are absent. Files that look like secrets by NAME (.env, keys, credentials) are never
-    opened, linked or taken over from the live tree; their names are printed when --with-changes leaves one
-    out. One that is committed to git comes with the commit, in its committed version.
+    opened, linked or taken over from the live tree; --with-changes prints their names. One that is committed to
+    git comes with the commit, in its committed version.
   - An editable install in the linked .venv points at the LIVE source: a test in the copy would then test the
     live code. The tool warns when it sees one.
   - Submodules are not filled in; git settings of the repo (filters, hooks) are not taken over.
@@ -36,11 +39,14 @@ Where: <session scratchpad>/keel-copies/<id>/<project>; without a scratchpad (CI
 
 Who deletes what. `run` deletes its copy. Killed with -9, it leaves one that the next run/new/sweep deletes: the
 command holds a lock on the copy, and the system frees it only when the last process that has it is gone (true across
-containers and sandboxes too, where process numbers mean nothing). If something the command started still holds
-the lock, the copy stays until that ends. A `new` copy is NEVER deleted on its own, however old: whether it holds
-work is not this tool's guess. Nor is a folder without this tool's marker. /keel-tidy step 5 lists, checks and asks.
+containers and sandboxes too, where process numbers mean nothing). A program that closes inherited files (Python does
+for what it starts) hands no lock on, so on Linux a process of this user that stands in the copy or has a file of it
+open counts as well; one that does neither is not seen. While something uses the copy it stays. A `new` copy is NEVER
+deleted on its own, however old: whether it holds work is not this tool's guess. Nor is a folder without this tool's
+marker. /keel-tidy step 5 lists, checks and asks.
 Records: <git common dir>/keel/copies/<id>.json says where a copy lies; what may be deleted is decided only by the
-marker inside that folder.
+marker inside that folder. Beside the marker lies the copy's git folder as it was at the start: `reset` builds the
+tree from that and believes nothing the copy's own .git says.
 
 What `list` looks at, besides its own copies: (1) the temp folders of this project's sessions, (2) folders of this
 user directly under the temp folder whose name holds the project's name, (3) git worktrees of this repo under the
@@ -48,13 +54,15 @@ temp folder, (4) folders beside the repo that hold the same first commit, or the
 half of the top-level names. Several projects can share one user: a folder whose maker is unknown is listed as such,
 and loose folders in Claude Code's own temp folder that name no project are only counted.
 
-What `check` does NOT look at: *.pyc and tool caches, what is inside .venv/venv/node_modules, pipes and sockets,
-empty folders, the settings in .git/config. A report that names the copy by anything but its full path is not found.
+What `check` does NOT look at: *.pyc, *.pyo and tool caches, what is inside .venv/venv/node_modules, pipes and
+sockets, empty folders, changed file modes, in .git the settings and the names of branches and tags. "Named as
+evidence" means by its full path, in a .md/.txt/.json/.html/.csv file or anywhere in reports/ and docs/ (not in files
+with a secret name). A clone made with --shared FROM the copy is known only when `list` finds that clone.
 
 SessionStart (`--hook <session-id>`) prints one line above COPIES or COPY_GB (.claude/keel-caps, 0 = off). It
-looks for about 2 s at most, so its numbers can be lower bounds ("at least"). A copy that holds less than half of the
-project's top-level names is not recognised. A single small copy beside the repo stays under both limits: only `list`
-(/keel-tidy step 5) names it, because a second clone is often intended.
+looks for about 2 s and is cut off at 4 s, so its numbers can be lower bounds ("at least") or missing. A copy that
+holds less than half of the project's top-level names is not recognised. A single small copy beside the repo stays
+under both limits: only `list` (/keel-tidy step 5) names it, because a second clone is often intended.
 POSIX only (file locks). Tests: tests/unit/test_keel_temp_copy.py.
 """
 import argparse
@@ -77,19 +85,30 @@ try:
 except ImportError:  # Windows
     fcntl = None
 
-MARKER, LOCK = "keel-copy.json", "keel-copy.lock"
+MARKER, LOCK, BASE = "keel-copy.json", "keel-copy.lock", "keel-copy.git"
 LINK_DIRS = (".venv", "venv", "node_modules")
 CACHE_DIRS = {"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"}
 TOOL_FAILED = 125
 CAPS = {"COPIES": 20.0, "COPY_GB": 10.0}
-HOOK_SCAN_S, HOOK_SIZE_S, LIST_SIZE_S, STOP_S = 1.0, 0.5, 20.0, 5.0
+HOOK_SCAN_S, HOOK_SIZE_S, HOOK_CUT_S, LIST_SIZE_S, STOP_S = 1.0, 0.5, 4.0, 20.0, 5.0
 GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
            "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX", "GIT_NAMESPACE")
-SECRET = re.compile(
-    r"(^|/)(\.env[^/]*|[^/]*\.env|env\.(prod|dev|stag|local|test)[^/]*|"
-    r"[^/]*\.(key|pem|p12|pfx|ppk|keystore|jks)([.~_-][^/]*)?|id_(rsa|dsa|ecdsa|ed25519)[^/]*|"
-    r"\.(netrc|pgpass|npmrc|pypirc|htpasswd)[^/]*|credentials|(credentials?|secrets?|service[-_]?account)[^/]*"
-    r"\.(json|ya?ml|toml|ini|cfg|conf|txt|csv)|secrets/.*)$", re.I)
+# Secret whatever its suffix says …
+SECRET = re.compile(r"(^|/)(secrets/.|\.(ssh|gnupg)/.|\.env[^/]*(/|$)|id_(rsa|dsa|ecdsa|ed25519)[^/]*$)", re.I)
+# … and by name, unless the suffix says source code or prose (env.test.ts, credentials.py, secrets-policy.md)
+SECRET_NAME = re.compile(
+    r"(^|/)([^/]*\.env(\.[^/]*)?|env\.(prod|dev|stag|local|test)[^/]*|credentials/.*|"
+    r"[^/]*\.(key|pem|p12|pfx|ppk|pk8|keystore|jks|kdbx)([.~_-][^/]*)?|"
+    r"\.(netrc|pgpass|npmrc|pypirc|htpasswd|git-credentials|my\.cnf|dockercfg|vault[-_]?pass|boto|s3cfg)[^/]*|"
+    r"([^/]*[._-])?(credentials?|secrets?|service[-_]?account|kubeconfig)([._-][^/]*)?|"
+    r"((access|refresh|auth|api|bot)[._-])?tokens?\.(json|txt|ya?ml))$", re.I)
+CODE = re.compile(r"\.(py|pyi|ipynb|tsx?|jsx?|mjs|cjs|go|rs|java|kt|rb|php|c|h|cc|cpp|hpp|cs|swift|scala|sh|bash|"
+                  r"md|rst|html|s?css|vue|svelte|sql|tf|proto)\Z", re.I)
+NOT_SECRET = {".env.example", ".env.sample", ".env.template", ".env.dist", ".secrets.baseline"}
+# in a .git folder: judged elsewhere, or nothing of its own
+GIT_USUAL = {"objects", "hooks", "modules", "worktrees", "refs", "logs", "index", "HEAD", "ORIG_HEAD", "FETCH_HEAD",
+             "config", "description", "packed-refs", "COMMIT_EDITMSG", "shallow", "branches", "gc.log", "commondir",
+             "gitdir", "locked"}
 STOP = {"signal": 0}
 
 
@@ -123,8 +142,9 @@ def git(cwd, *args, check=True, feed=None):
 
 
 def git_in(d, *args, **kw):
-    """git on exactly the repository in `d`: with a broken .git, plain git would climb to a repo ABOVE it."""
-    return git(d, "--git-dir", os.path.join(d, ".git"), *args, **kw)
+    """git on exactly the repository and the files in `d`: with a broken .git, plain git would climb to a repo ABOVE
+    it, and a `core.worktree` in its settings would send a write to any other folder."""
+    return git(d, "--git-dir", os.path.join(d, ".git"), "--work-tree", d, *args, **kw)
 
 
 def text(b):
@@ -144,7 +164,10 @@ def inside(p, d):
 
 
 def is_secret(path):
-    return bool(SECRET.search(path.replace(os.sep, "/"))) and os.path.basename(path) != ".env.example"
+    p = path.replace(os.sep, "/")
+    if os.path.basename(p) in NOT_SECRET:
+        return False
+    return bool(SECRET.search(p) or (SECRET_NAME.search(p) and not CODE.search(p)))
 
 
 def secret_entry(path, rel):
@@ -152,7 +175,33 @@ def secret_entry(path, rel):
     return is_secret(rel) or (os.path.islink(path) and is_secret(os.readlink(path)))
 
 
+def walk(top, onerror=None, follow=False):
+    """os.walk without its recursion (a very deep tree ends that one). Links to folders count as files, unless
+    `follow`; then every folder is seen once. The caller may shorten `dirs`."""
+    stack, seen = [top], set()
+    while stack:
+        d = stack.pop()
+        dirs, files = [], []
+        try:
+            if follow:
+                st = os.stat(d)
+                if (st.st_dev, st.st_ino) in seen:
+                    continue
+                seen.add((st.st_dev, st.st_ino))
+            with os.scandir(d) as it:
+                for e in it:
+                    (dirs if e.is_dir(follow_symlinks=follow) else files).append(e.name)
+        except OSError as e:
+            if onerror:
+                onerror(e)
+            continue
+        yield d, dirs, files
+        stack.extend(os.path.join(d, x) for x in dirs)
+
+
 def read_json(p):
+    if not os.path.isfile(p):  # a pipe would block the reader
+        return {}
     try:
         with open(p, encoding="utf-8") as fh:
             m = json.load(fh)
@@ -184,6 +233,12 @@ def write_json(p, m):
     os.replace(p + ".tmp", p)
 
 
+def plain(rel):
+    """A path that stays below the folder it is joined to."""
+    return isinstance(rel, str) and rel not in ("", ".") and os.path.normpath(rel) == rel \
+        and not os.path.isabs(rel) and rel.split(os.sep)[0] != ".."
+
+
 def marked(d, rid, common):
     """The marker's content when `d` is a copy this tool made for this repo, else {}. Every delete rests on this
     alone; nothing a record says is believed, since a damaged record must not point the delete elsewhere."""
@@ -194,14 +249,15 @@ def marked(d, rid, common):
           and (os.path.basename(up) == "keel-copies"
                or os.path.basename(os.path.dirname(up)).startswith("keel-copies-"))
           and m.get("id") == rid and m.get("common") == common and m.get("kind") in ("run", "new")
-          and isinstance(m.get("root"), str) and isinstance(m.get("links"), list)
+          and isinstance(m.get("root"), str) and isinstance(m.get("links"), list) and all(map(plain, m["links"]))
           and isinstance(name, str) and name and os.path.basename(name) == name and name not in (".", "..")
           and not inside(common, d) and not inside(m["root"], d))
     return dict(m, dir=d, tree=os.path.join(d, name)) if ok else {}
 
 
-def records(common):
-    """[(copy, problem or "")] of every copy this repo knows."""
+def records(common, prune=False):
+    """[(copy, problem or "")] of every copy this repo knows. Only `prune` removes records without a folder: a
+    sandbox with a /tmp of its own sees none of them, and just looking must not make the tool forget its copies."""
     out = []
     for p in sorted(glob.glob(os.path.join(glob.escape(registry(common)), "*.json"))):
         rec, rid = read_json(p), os.path.basename(p)[:-5]
@@ -213,7 +269,7 @@ def records(common):
             out.append((bare, "made on another machine (%s)" % rec.get("host")))
         elif not os.path.lexists(d):  # /tmp was emptied, or this is a container with a /tmp of its own
             try:
-                if time.time() - os.path.getmtime(p) > 24 * 3600:
+                if prune and time.time() - os.path.getmtime(p) > 24 * 3600:
                     os.remove(p)
             except OSError:
                 pass
@@ -223,12 +279,25 @@ def records(common):
     return out
 
 
-def find(common, what):
+def lost(root, common):
+    """Copies with a sound marker in this session's folder for them, but without a record."""
+    have = {m["dir"] for m, _ in records(common)}
+    found = (marked(d, os.path.basename(d), common) for d in subdirs(copies_root(root)) if d not in have)
+    return [(m, "") for m in found if m]
+
+
+def find(root, common, what):
+    """The copy named by its id, its folder or its tree. A path deeper in it is refused: `drop <copy>/file` would
+    delete far more than it says."""
     want = os.path.realpath(what)
-    for m, problem in records(common):
-        if m["id"] == what or (m["dir"] and inside(want, m["dir"])):
+    for m, problem in records(common) + lost(root, common):
+        if m["id"] == what or want in (m["dir"], m["tree"]):
             if problem:
                 raise Fail("%s: %s" % (what, problem))
+            return m
+    for d in (want, os.path.dirname(want)):
+        m = marked(d, os.path.basename(d), common)
+        if m and want in (d, m["tree"]):
             return m
     raise Fail("%s is not a copy made by this tool; for a hand-made one: temp-copy.py check <folder>" % what)
 
@@ -247,12 +316,33 @@ def grab(d):
         return None
 
 
+def users(d):
+    """Does a process of this user stand in `d` or have a file of it open? Linux only; elsewhere: not seen."""
+    for p in glob.glob("/proc/[0-9]*"):
+        try:
+            if os.stat(p).st_uid != os.getuid():
+                continue
+            if inside(os.readlink(p + "/cwd"), d):
+                return True
+            fds = [] if os.path.basename(p) == str(os.getpid()) else os.listdir(p + "/fd")
+        except OSError:
+            continue
+        for n in fds:
+            try:
+                f = os.readlink("%s/fd/%s" % (p, n))
+            except OSError:
+                continue
+            if inside(f, d) and os.path.basename(f) != LOCK:  # the lock: another run is just looking at it
+                return True
+    return False
+
+
 def in_use(m):
     fd = grab(m["dir"])
     if fd is None:
         return True
     os.close(fd)
-    return False
+    return users(m["dir"])
 
 
 def rmtree(path):
@@ -271,10 +361,9 @@ def rmtree(path):
                     stack.extend(e.path for e in it if e.is_dir(follow_symlinks=False))
             except OSError:
                 pass
-        if os.path.isdir(path) and not os.path.islink(path):
-            shutil.rmtree(path, ignore_errors=True)
-        elif os.path.lexists(path):
-            os.unlink(path)
+        # rm and not shutil.rmtree: that one recurses and gives up on a very deep tree
+        subprocess.run(["rm", "-rf", "--", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       start_new_session=True)
         if not os.path.lexists(path):
             return True
         time.sleep(0.3)
@@ -295,25 +384,27 @@ def delete(common, m):
     return True
 
 
-def sweep(common):
+def sweep(root, common):
     """Delete `run` copies whose command is gone. Returns (deleted, [(copy, why it stays)])."""
     gone, kept = 0, []
-    for m, problem in records(common):
+    for m, problem in records(common, prune=True) + lost(root, common):
         if problem or m["kind"] != "run":
             kept.append((m, problem or "made with `new`: whoever made it drops it"))
             continue
         try:
             fd = grab(m["dir"])
-        except OSError as e:
-            kept.append((m, str(e)))
-            continue
-        if fd is None:
-            kept.append((m, "in use"))
-            continue
-        try:
-            gone += delete(common, m)
-        finally:
-            os.close(fd)
+            try:
+                if fd is None or users(m["dir"]):
+                    kept.append((m, "in use"))
+                else:
+                    gone += delete(common, m)
+            finally:
+                if fd is not None:
+                    os.close(fd)
+        except FileNotFoundError:
+            pass  # its own run or another sweep was faster
+        except Exception as e:  # noqa: BLE001 — one odd copy must not stop every run of the project
+            kept.append((m, "%s: %s" % (type(e).__name__, e)))
     return gone, kept
 
 
@@ -364,17 +455,16 @@ def link_targets(root, extra, no_link):
     for rel in extra:
         rel = os.path.normpath(rel)
         src = os.path.join(root, rel)
-        if os.path.isabs(rel) or rel.split(os.sep)[0] == ".." or rel == ".":
+        if not plain(rel):
             raise Fail("--link takes a path inside the project: %s" % rel)
         if not os.path.lexists(src):
             raise Fail("--link %s: no such path" % rel)
         real = os.path.realpath(src)
-        bad = is_secret(rel) or is_secret(real) or (os.path.isdir(real) and is_secret(real + "/x"))
-        for cur, dirs, files in os.walk(real):
-            hit = [n for n in dirs + files if secret_entry(os.path.join(cur, n), n)
-                   or (n in dirs and is_secret(n + "/x"))]
-            if hit:
-                bad = True
+        name = os.path.relpath(real, root) if inside(real, root) else real
+        bad = is_secret(rel) or is_secret(name) or (os.path.isdir(real) and is_secret(name + "/x"))
+        for cur, dirs, files in walk(real, follow=True):  # behind inner links too: the command could go there
+            bad = bad or any(secret_entry(os.path.join(cur, n), n) for n in dirs + files) \
+                or any(is_secret(n + "/x") for n in dirs)
             if bad:
                 break
         if bad:
@@ -408,8 +498,11 @@ def snapshot_changes(root, common, tree):
     """The live tree's uncommitted edits, new files and deletions as a commit of the COPY; prints what stays out.
     git reads the live files into the copy's own index and object store, then checks the commit out: this code never
     writes a path itself, so a folder that became a link (or the reverse) cannot lead a write out of the copy."""
+    hide = text(git(root, "config", "--path", "core.excludesFile", check=False))
+    extra = ["-c", "core.excludesFile=" + hide] if hide else []
+
     def live(*args, **kw):
-        return git(root, "--git-dir", os.path.join(tree, ".git"), "--work-tree", root, *args, **kw)
+        return git(root, *extra, "--git-dir", os.path.join(tree, ".git"), "--work-tree", root, *args, **kw)
 
     try:
         with open(os.path.join(common, "info", "exclude"), "rb") as fh:
@@ -421,6 +514,9 @@ def snapshot_changes(root, common, tree):
     live("read-tree", "HEAD")
     held = [f for f in zlist(live("ls-files", "-z")) if is_secret(f)]
     live("update-index", "--assume-unchanged", "-z", "--stdin", feed=zfeed(held))  # never opened to compare
+    for rel in held:
+        say("committed version used: %s (a secret name, so the live file was not looked at%s)" % (
+            rel, "" if os.path.lexists(os.path.join(root, rel)) else "; it is deleted there"))
     live("update-index", "-q", "--refresh", check=False)
     f = zlist(live("diff-files", "--no-renames", "--name-status", "-z"))
     state = dict(zip(f[1::2], f[0::2]))
@@ -489,7 +585,9 @@ def make(root, common, a, kind):
         git_in(tree, "update-ref", "--no-deref", "HEAD", base)
         if a.with_changes:
             git_in(tree, "update-ref", "--no-deref", "HEAD", snapshot_changes(root, common, tree))
-        git_in(tree, "update-ref", "refs/keel/base", "HEAD")
+        with open(os.path.join(tree, ".git", "info", "exclude"), "a", encoding="utf-8", errors="surrogateescape") as fh:
+            fh.write("".join("\n/%s" % re.sub(r"([\\*?\[ ])", r"\\\1", x) for x in links) + "\n")
+        os.rename(os.path.join(tree, ".git"), os.path.join(d, BASE))
         restore(m)
         pth = editable_install(root, tree, links)
         if pth:
@@ -505,24 +603,20 @@ def make(root, common, a, kind):
 
 
 def restore(m):
-    """The copy's tree as `refs/keel/base` has it, plus the links."""
-    tree = m["tree"]
-    git_dir = os.path.join(tree, ".git")
-    if os.path.islink(tree) or os.path.islink(git_dir) or not os.path.isdir(git_dir):
-        raise Fail("%s has no repository of its own any more; drop it and make a new one" % tree)
-    git_in(tree, "read-tree", "--empty")  # forgets assume-unchanged marks, merges and staged files
-    git_in(tree, "update-ref", "--no-deref", "HEAD", text(git_in(tree, "rev-parse", "refs/keel/base")))
-    # -x: a .pyc written in the same second as the edit it came from would be believed after the reset
-    git_in(tree, "clean", "-ffdxq")
+    """The copy's tree as it was at the start. Nothing of the old one is read, its .git included: settings, links and
+    index marks in there could lead a write to another folder. The tree's own folder stays, a shell may stand in it."""
+    tree, base = m["tree"], os.path.join(m["dir"], BASE)
+    if os.path.islink(base) or not os.path.isdir(base):
+        raise Fail("%s: its starting state is gone; drop it and make a new one" % m["dir"])
+    if os.path.islink(tree) or not os.path.isdir(tree):
+        rmtree(tree)
+        os.mkdir(tree)
+    os.chmod(tree, 0o755)
+    if not all([rmtree(os.path.join(tree, n)) for n in os.listdir(tree)]):
+        raise Fail("could not empty %s" % tree)
+    shutil.copytree(base, os.path.join(tree, ".git"), symlinks=True)
     git_in(tree, "reset", "-q", "--hard", "HEAD")
-    if m["links"]:
-        info = os.path.join(git_dir, "info", "exclude")
-        with open(info, "a+", encoding="utf-8", errors="surrogateescape") as fh:
-            fh.seek(0)
-            have = fh.read().split("\n")
-            fh.write("".join("/%s\n" % x for x in (re.sub(r"([\\*?\[ ])", r"\\\1", x) for x in m["links"])
-                             if "/" + x not in have))
-        make_links(m["root"], tree, m["links"])
+    make_links(m["root"], tree, m["links"])
 
 
 # ------------------------------------------------------------------ commands
@@ -532,7 +626,8 @@ def cmd_run(root, common, a):
         raise Fail("nothing to run: temp-copy.py run -- <command>")
     m, lock = make(root, common, a, "run")
     try:
-        env = dict(clean_env(), KEEL_COPY=m["tree"], KEEL_SOURCE=root)
+        env = dict(clean_env(), KEEL_COPY=m["tree"], KEEL_SOURCE=root, PWD=m["tree"])
+        env.pop("OLDPWD", None)  # $PWD in a Makefile or a script would be the live tree
         if env.get("CLAUDE_PROJECT_DIR"):
             env["CLAUDE_PROJECT_DIR"] = m["tree"]
         if env.get("PYTHONPATH"):  # an absolute path into the live tree would import the live code
@@ -562,19 +657,36 @@ def cmd_run(root, common, a):
     finally:
         STOP["signal"] = 0
         os.close(lock)
-        end, again = time.monotonic() + 2, None
-        while again is None and time.monotonic() < end:
-            again = grab(m["dir"])
-            if again is None:
-                time.sleep(0.1)
-        if again is None:
-            say("a process the command started still runs in %s: the copy stays until it ends, then the next run or "
-                "`sweep` deletes it" % m["dir"])
-        else:
-            try:
+        try:
+            finish(common, m)
+        except Exception as e:  # noqa: BLE001 — the command's exit code is what the caller asked for
+            say("could not delete %s: %s: %s" % (m["dir"], type(e).__name__, e))
+
+
+def finish(common, m):
+    """Delete the copy of a command that has ended; what it left running gets 2 s to end too."""
+    end = time.monotonic() + 2
+    while True:
+        try:
+            fd = grab(m["dir"])
+        except FileNotFoundError:
+            break  # the command deleted it, or the sweep of another run was faster
+        try:
+            if fd is not None and not users(m["dir"]):
                 delete(common, m)
-            finally:
-                os.close(again)
+                return
+        finally:
+            if fd is not None:
+                os.close(fd)
+        if time.monotonic() > end:
+            say("a process the command started still uses %s: the copy stays until it ends, then the next run or "
+                "`sweep` deletes it" % m["dir"])
+            return
+        time.sleep(0.1)
+    try:
+        os.remove(os.path.join(registry(common), m["id"] + ".json"))
+    except OSError:
+        pass
 
 
 def cmd_new(root, common, a):
@@ -584,31 +696,41 @@ def cmd_new(root, common, a):
     return 0
 
 
-def owned(common, a):
-    m = find(common, a.copy)
+def owned(root, common, a):
+    m = find(root, common, a.copy)
     if not a.force:
         if m.get("session") != os.environ.get("CLAUDE_CODE_SESSION_ID", ""):
             raise Fail("made by another session (%s); --force only when its owner agrees"
                        % (m.get("session") or "none"))
-        if in_use(m):
+        fd = grab(m["dir"])
+        if fd is None:
             raise Fail("a command still runs in it (--force to go on)")
+        os.close(fd)
     return m
 
 
 def cmd_reset(root, common, a):
-    restore(owned(common, a))
+    m = owned(root, common, a)
+    os.chdir(m["dir"])  # the caller may stand in a folder that goes away now
+    restore(m)
     return 0
 
 
 def cmd_drop(root, common, a):
-    m = owned(common, a)
-    if inside(os.path.realpath(os.getcwd()), m["dir"]):
+    if inside(os.path.realpath(os.getcwd()), find(root, common, a.copy)["dir"]):
         raise Fail("this shell stands inside the copy: cd out of it first")
+    m = owned(root, common, a)
+    if users(m["dir"]) and not a.force:
+        raise Fail("a process still stands in it or has a file of it open (--force to go on)")
+    readers = [who for p, who in borrowed(root, common, 2.0).items()
+               if inside(p, m["dir"]) and not inside(who, m["dir"])]
+    if readers and not a.force:
+        raise Fail("%s reads its git history and breaks without it (--force to go on)" % readers[0])
     return 0 if delete(common, m) else TOOL_FAILED
 
 
 def cmd_sweep(root, common, a):
-    gone, kept = sweep(common)
+    gone, kept = sweep(root, common)
     print("deleted %d; kept %d" % (gone, len(kept)))
     for m, why in kept:
         print("  %s: %s" % (m["dir"] or m["id"], why))
@@ -631,6 +753,8 @@ def subdirs(d):
 
 def first_line(p):
     try:
+        if not os.path.isfile(p):  # a pipe would block the reader
+            return ""
         with open(p, encoding="utf-8", errors="replace") as fh:
             return fh.readline().strip()
     except OSError:
@@ -663,6 +787,10 @@ def in_sessions(root, names, end):
     return out, True
 
 
+def temp_roots():
+    return sorted({os.path.realpath(tempfile.gettempdir()), os.path.realpath("/tmp")})
+
+
 def named_in_temp(root):
     """This user's folders directly under the temp folder whose NAME holds the project's name as whole words."""
     words = [w for w in re.split(r"[^a-z0-9]+", os.path.basename(root).lower()) if w]
@@ -670,30 +798,47 @@ def named_in_temp(root):
         return []  # "app" would match everybody
     pat = re.compile(r"(^|[^a-z0-9])" + r"[^a-z0-9]*".join(map(re.escape, words)) + r"([^a-z0-9]|$)")
     out = []
-    for tmp in sorted({os.path.realpath(tempfile.gettempdir()), os.path.realpath("/tmp")}):
+    for tmp in temp_roots():
         for d in subdirs(tmp):
             try:
                 mine = not hasattr(os, "getuid") or os.lstat(d).st_uid == os.getuid()
             except OSError:
                 continue
-            if mine and pat.search(os.path.basename(d).lower()) and not (root + os.sep).startswith(d + os.sep):
+            if mine and pat.search(os.path.basename(d).lower()) and not inside(root, d) \
+                    and os.path.basename(d) != os.path.basename(claude_temp()):
                 out.append(d)
     return out
 
 
 def worktrees_in_temp(root, common):
-    tmp, out = os.path.realpath(tempfile.gettempdir()) + os.sep, []
+    out = []
     for p in glob.glob(os.path.join(common, "worktrees", "*", "gitdir")):
         d = os.path.realpath(os.path.dirname(first_line(p)))
-        if d.startswith(tmp) and d != root and os.path.isdir(d):
+        if any(inside(d, t) for t in temp_roots()) and d != root and os.path.isdir(d):
             out.append(d)
     return out
 
 
-def beside(root, common, names, end):
+def first_commit(root, common, fresh):
+    """The repo's first commit, kept in a file: git walks the whole history for it, seconds in a big repo."""
+    p = os.path.join(common, "keel", "first-commit")
+    have = "" if fresh else first_line(p)
+    if re.match(r"[0-9a-f]{40,64}\Z", have) and git(root, "cat-file", "-e", have, check=False) is not None:
+        return have
+    have = (text(git(root, "rev-list", "--max-parents=0", "HEAD", check=False)).split() or [""])[-1]
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="ascii") as fh:
+            fh.write(have + "\n")
+    except OSError:
+        pass
+    return have
+
+
+def beside(root, common, names, end, fresh):
     """Copies in the folder that holds the repo. Projects made from one template share their file names, so names
     alone prove nothing here: the first commit does, or the title of CLAUDE.md on top of the names."""
-    first = text(git(root, "rev-list", "--max-parents=0", "HEAD", check=False)).split()
+    first = first_commit(root, common, fresh)
     if not first or not names:
         return [], True  # nothing committed yet, so nothing can be a copy of it
     title, out = first_line(os.path.join(root, "CLAUDE.md")), []
@@ -703,7 +848,7 @@ def beside(root, common, names, end):
         if time.monotonic() > end:
             return out, False
         if os.path.lexists(os.path.join(d, ".git")):
-            if git_in(d, "cat-file", "-e", first[-1], check=False) is not None:
+            if git_in(d, "cat-file", "-e", first, check=False) is not None:
                 out.append(d)
         elif title and first_line(os.path.join(d, "CLAUDE.md")) == title \
                 and 2 * len(names.intersection(os.listdir(d))) >= len(names):
@@ -711,24 +856,25 @@ def beside(root, common, names, end):
     return out, True
 
 
-def outside(root, common, budget):
+def outside(root, common, budget, fresh=False):
     """([(folder, where it was found)], complete?) — folders of this project outside its tree and not ours."""
     names = set(zlist(git(root, "ls-tree", "-z", "--name-only", "HEAD", check=False)))
     end = time.monotonic() + budget
     ses, ok1 = in_sessions(root, names, end) if len(names) > 1 else ([], True)
-    near, ok2 = beside(root, common, names, end)
+    near, ok2 = beside(root, common, names, end, fresh)
     ours = {m["dir"] for m, _ in records(common) if m["dir"]}
+    ours |= {m["dir"] for m, _ in lost(root, common)}
     tool = os.path.join(os.path.realpath(tempfile.gettempdir()), "keel-copies-")
-    lost = [d for d in subdirs(copies_root(root)) if d not in ours]  # a late write after the delete, a lost record
+    odd = [d for d in subdirs(copies_root(root)) if d not in ours]  # a late write after the delete, a lost marker
     out, known = [], set(ours)
     for where, ds in (("session temp folder", ses), ("temp folder, by name", named_in_temp(root)),
                       ("git worktree", worktrees_in_temp(root, common)), ("beside the repo", near),
-                      ("made with this tool, record lost", lost)):
+                      ("made with this tool, marker lost", odd)):
         for d in ds:
             up = d  # d or a folder above it already listed? (a set: thousands of copies are real)
             while up not in known and os.path.dirname(up) != up:
                 up = os.path.dirname(up)
-            if up in known or inside(common, d) or (d.startswith(tool) and d not in lost):
+            if up in known or inside(common, d) or (d.startswith(tool) and d not in odd):
                 continue
             known.add(d)
             out.append((d, where))
@@ -758,7 +904,12 @@ def maker(root, d, live, agents):
     rel = os.path.relpath(d, session_temp(root)).split(os.sep)
     if rel[0] == ".." or len(rel) < 2 or not re.match(r"[0-9a-f]{8}-", rel[0]):
         return "maker unknown"
-    sid = rel[0]
+    return session_name(rel[0], live, agents)
+
+
+def session_name(sid, live, agents):
+    if not sid:
+        return "maker unknown"
     who = "session %s%s" % (sid[:8], " @" + agents[sid] if sid in agents else "")
     if sid == os.environ.get("CLAUDE_CODE_SESSION_ID"):
         return who + " (this one)"
@@ -842,16 +993,26 @@ def caps(root):
 
 
 def cmd_list(root, common, a):
-    recs = records(common)
     known = Known(root, common) if a.check else None
-    print("Made with this tool: %d" % len(recs))
-    for m, problem in recs:
-        line = "  %s · %s" % (m["tree"], problem or "%s · made %s · %s" % (
-            m["kind"], m.get("made"), "in use" if in_use(m) else "no command runs in it"))
-        print(line + (" · " + verdict(check_one(m["tree"], known), m["tree"]) if a.check and not problem else ""))
-    found, all_seen = outside(root, common, 30.0)
     live, agents, rows = live_sessions(), agent_names(root), []
     end = time.monotonic() + (600.0 if a.all else LIST_SIZE_S)
+
+    def when(new):
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(new)) if new else "unknown"
+
+    recs, total, exact = records(common) + lost(root, common), 0, True
+    print("Made with this tool: %d" % len(recs))
+    for m, problem in recs:
+        if problem:
+            print("  %s · %s" % (m["tree"], problem))
+            continue
+        n, new, ok = disk_use([m["dir"]], max(0.0, end - time.monotonic()))
+        total, exact = total + n, exact and ok
+        print("  %s · %s · %s · made %s, last change %s · %s · %s%s" % (
+            m["tree"], m["kind"], size(n, ok), m.get("made"), when(new),
+            session_name(m.get("session") or "", live, agents), "in use" if in_use(m) else "nothing uses it",
+            " · " + verdict(check_copy(m, known), m["dir"]) if a.check else ""))
+    found, all_seen = outside(root, common, 30.0, fresh=True)
     for d, where in found:
         n, new, ok = disk_use([d], max(0.0, end - time.monotonic()))
         rows.append((n, new, ok, d, where, maker(root, d, live, agents)))
@@ -866,8 +1027,7 @@ def cmd_list(root, common, a):
     if shown:
         print("Largest first:")
     for n, new, ok, d, where, who in shown:
-        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(new)) if new else "unknown"
-        print("  %s · %s · last change %s · %s%s" % (d, size(n, ok), when, who,
+        print("  %s · %s · last change %s · %s%s" % (d, size(n, ok), when(new), who,
                                                       " · " + verdict(check_one(d, known), d) if a.check else ""))
     if len(shown) < len(rows):
         print("  … %d more (--all)" % (len(rows) - len(shown)))
@@ -876,7 +1036,7 @@ def cmd_list(root, common, a):
         n, _, ok = disk_use(loose, 5.0)
         print("In %s: %d folder(s) that name no project, %s — maker unknown, never delete them from here" % (
             claude_temp(), len(loose), size(n, ok)))
-    print("Total: %s; %s" % (size(sum(x[0] for x in rows), all(x[2] for x in rows) and all_seen),
+    print("Total: %s; %s" % (size(total + sum(x[0] for x in rows), exact and all_seen and all(x[2] for x in rows)),
                              disk_full(tempfile.gettempdir())))
     return 0
 
@@ -942,6 +1102,15 @@ def borrows(git_dir):
         return []
 
 
+def borrowed(root, common, budget):
+    """{folder whose object store is read by somebody: who}, as far as `list` knows the readers."""
+    out = {p: "THE LIVE REPO" for p in borrows(common)}
+    for d in [x for x, _ in outside(root, common, budget)[0]] + [m["tree"] for m, bad in records(common) if not bad]:
+        for p in borrows(os.path.join(d, ".git")):
+            out.setdefault(p, d)
+    return out
+
+
 class Known:
     """What the live repo keeps. "In git" means reachable from one of its refs or its HEAD: a loose object without a
     commit is something `git gc` may remove, and another worktree's HEAD goes away with that worktree."""
@@ -953,10 +1122,7 @@ class Known:
         self.ids = {x.decode("ascii") for x in self.ids}
         self.algo = "sha256" if self.ids and len(next(iter(self.ids))) == 64 else "sha1"
         self.store = own_objects(common) or set()
-        self.needed = {p: "THE LIVE REPO" for p in borrows(common)}
-        for d in [x for x, _ in outside(root, common, 10.0)[0]] + [m["tree"] for m, bad in records(common) if not bad]:
-            for p in borrows(os.path.join(d, ".git")):
-                self.needed.setdefault(p, d)
+        self.needed = borrowed(root, common, 10.0)
 
 
 def object_id(path, algo):
@@ -974,14 +1140,37 @@ def object_id(path, algo):
 
 def same_file(a, b):
     try:
+        if not os.path.isfile(a) or not os.path.isfile(b) or os.path.getsize(a) != os.path.getsize(b):
+            return False
         with open(a, "rb") as x, open(b, "rb") as y:
             return x.read() == y.read()
     except OSError:
         return False
 
 
-def check_git(d, known):
-    """What only this folder's own git history holds."""
+def git_extras(g, compare):
+    """Files in a .git folder that git does not make in everyday work: LFS objects, notes, rules, an unfinished
+    rebase or merge. One that also lies in a folder of `compare` with the same content is not lost."""
+    out = []
+    for cur, dirs, files in walk(g):
+        if cur == g:
+            dirs[:] = [x for x in dirs if x not in GIT_USUAL]
+            files = [x for x in files if x not in GIT_USUAL]
+        for f in files:
+            p = os.path.join(cur, f)
+            rel = os.path.relpath(p, g)
+            if rel == os.path.join("info", "refs") or any(same_file(p, os.path.join(c, rel)) for c in compare):
+                continue
+            if rel == os.path.join("info", "exclude"):
+                with open(p, "rb") as fh:
+                    if not [x for x in fh.read().split(b"\n") if x.strip() and not x.startswith(b"#")]:
+                        continue  # git's own template
+            out.append(p)
+    return out
+
+
+def check_git(d, known, base=""):
+    """What only this folder's own .git holds."""
     g, out = os.path.join(d, ".git"), []
     linked = os.path.isfile(g)
     if linked:
@@ -1005,6 +1194,10 @@ def check_git(d, known):
         for h in sorted(glob.glob(os.path.join(glob.escape(g), "hooks", "*"))):
             if not h.endswith(".sample") and not same_file(h, os.path.join(known.common, "hooks", os.path.basename(h))):
                 out.append("A GIT HOOK OF ITS OWN " + h)
+    own_dir = text(git_in(d, "rev-parse", "--absolute-git-dir", check=False)) if linked else g
+    more = git_extras(own_dir, [known.common] + [base] * bool(base)) if own_dir else []
+    if more:
+        out.append("%d FILE(S) OF ITS OWN IN .git (rules, LFS, an unfinished rebase …), e.g. %s" % (len(more), more[0]))
     if n:
         out.append("%d COMMIT(S) OR OBJECT(S) ONLY IN ITS OWN HISTORY %s" % (n, d))
     staged = git_in(d, "ls-files", "-s", "-z", check=False)
@@ -1016,22 +1209,20 @@ def check_git(d, known):
     return out
 
 
-def check_one(d, known):
-    """Lines on everything that would be lost with this folder."""
-    if inside(known.root, d) or inside(known.common, d):
-        return ["IT IS OR HOLDS THE LIVE PROJECT " + d]
-    out = ["%s NEEDS ITS GIT HISTORY %s" % (who, d) for p, who in sorted(known.needed.items())
-           if inside(p, d) and not inside(who, d)]
-    for cur, dirs, files in os.walk(d, onerror=lambda e: out.append("NOT READABLE %s" % e.filename)):
-        if cur != d and os.path.lexists(os.path.join(cur, ".git")):
+def check_files(d, known, skip=()):
+    """Files below `d` that no commit of the live repo holds. `skip`: names at the top."""
+    out = []
+    for cur, dirs, files in walk(d, onerror=lambda e: out.append("NOT READABLE %s" % e.filename)):
+        if cur == d:
+            dirs[:], files = [x for x in dirs if x not in skip], [x for x in files if x not in skip]
+        elif os.path.lexists(os.path.join(cur, ".git")):
             out.append("NESTED REPOSITORY (look at its history by hand) " + cur)
-        links = [x for x in dirs if os.path.islink(os.path.join(cur, x)) and x not in LINK_DIRS]
-        dirs[:] = sorted(x for x in dirs if x not in CACHE_DIRS and x not in LINK_DIRS and x != ".git")
-        for f in sorted(files + links):
+        dirs[:] = sorted((x for x in dirs if x not in CACHE_DIRS and x not in LINK_DIRS and x != ".git"), reverse=True)
+        for f in sorted(files):
             p = os.path.join(cur, f)
-            if f == ".git" or f.endswith((".pyc", ".pyo")) or f in LINK_DIRS:
+            if f == ".git" or f.endswith((".pyc", ".pyo")) or (f in LINK_DIRS and os.path.islink(p)):
                 continue
-            if is_secret(p):
+            if is_secret(os.path.relpath(p, d)):
                 out.append("SECRET FILE (not opened) " + p)
                 continue
             try:
@@ -1040,11 +1231,38 @@ def check_one(d, known):
                     out.append("IN NO COMMIT " + p)
             except OSError:
                 out.append("NOT READABLE " + p)
-    if os.path.lexists(os.path.join(d, ".git")):
-        out += check_git(d, known)
-    cited = git(known.root, "grep", "--untracked", "-l", "-z", "-F", "-e", d, "--", "*.md", check=False)
-    out += ["NAMED AS EVIDENCE in %s: %s" % (f, d) for f in zlist(cited)]
     return out
+
+
+def cited_in(d, known):
+    """Files of the live tree that name `d`. Files with a secret name are not opened."""
+    no = [":(exclude,icase)*%s*" % x for x in (".env", "secret", "credential", ".key", ".pem", ".p12", "id_ed25519",
+                                               "id_rsa", "service-account", "service_account", "token.")]
+    kinds = ["*.md", "*.txt", "*.json", "*.html", "*.csv"]
+    a = git(known.root, "grep", "--untracked", "-l", "-z", "-F", "-e", d, "--", *(kinds + no), check=False)
+    b = git(known.root, "grep", "--untracked", "--no-exclude-standard", "-l", "-z", "-F", "-e", d, "--",
+            *(["reports", "docs"] + no), check=False)
+    return sorted(set(zlist(a) + zlist(b)))
+
+
+def check_one(d, known, base=""):
+    """Lines on everything that would be lost with this folder."""
+    if inside(known.root, d) or inside(known.common, d):
+        return ["IT IS OR HOLDS THE LIVE PROJECT " + d]
+    out = ["%s NEEDS ITS GIT HISTORY %s" % (who, d) for p, who in sorted(known.needed.items())
+           if inside(p, d) and not inside(who, d)]
+    out += check_files(d, known)
+    if os.path.lexists(os.path.join(d, ".git")):
+        out += check_git(d, known, base)
+    return out + ["NAMED AS EVIDENCE in %s: %s" % (f, d) for f in cited_in(d, known)]
+
+
+def check_copy(m, known):
+    """The same for a copy of this tool: `drop` deletes its whole folder, so what lies beside the tree counts too."""
+    if os.path.islink(m["tree"]) or not os.path.isdir(m["tree"]):
+        return ["ITS TREE IS GONE OR A LINK " + m["tree"]] + check_files(m["dir"], known, (MARKER, LOCK, BASE))
+    return check_one(m["tree"], known, os.path.join(m["dir"], BASE)) \
+        + check_files(m["dir"], known, (MARKER, LOCK, BASE, m["name"]))
 
 
 def cmd_check(root, common, a):
@@ -1053,8 +1271,10 @@ def cmd_check(root, common, a):
         if not os.path.isdir(d):
             raise Fail("not a folder: %s" % given)
     known, bad = Known(root, common), False
+    ours = [m for m, problem in records(common) + lost(root, common) if not problem]
     for d in folders:
-        for line in check_one(d, known):
+        m = next((m for m in ours if inside(d, m["dir"])), None)
+        for line in check_copy(m, known) if m else check_one(d, known):
             bad = True
             print(line)
     return 1 if bad else 0
@@ -1071,6 +1291,9 @@ def main(argv):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="surrogateescape")  # file names need not be UTF-8
     if argv[:1] == ["--hook"]:
+        if hasattr(signal, "setitimer"):  # whatever blocks or crawls: a session start does not wait for it
+            signal.signal(signal.SIGALRM, lambda _num, _frame: os._exit(0))
+            signal.setitimer(signal.ITIMER_REAL, HOOK_CUT_S)
         try:
             root, common = repo_of(os.environ.get("CLAUDE_PROJECT_DIR") or ".")
             return cmd_hook(root, common, argv[1] if len(argv) > 1 else "")
@@ -1099,14 +1322,20 @@ def main(argv):
     try:
         a = ap.parse_args(argv)
         root, common = repo_of(".")
-        here = read_json(os.path.join(os.path.dirname(root), MARKER))
-        if a.cmd in ("reset", "drop") and isinstance(here.get("common"), str):
-            common = here["common"]  # called from inside the copy: its records are the live repo's
+        up = os.path.dirname(root)
+        here = marked(up, os.path.basename(up), read_json(os.path.join(up, MARKER)).get("common") or "")
+        if here:  # called from inside a copy
+            if a.cmd in ("run", "new"):
+                raise Fail("this is a temporary copy itself; make another one from the live project: %s" % here["root"])
+            root, common = here["root"], here["common"]
+            if not os.path.isdir(common):
+                raise Fail("the project this copy was made from is gone: %s" % root)
         if a.cmd in ("run", "new"):
             # The handler only notes the signal. git() and the wait in cmd_run look at it: none falls between two steps
-            for s in ("SIGINT", "SIGTERM", "SIGHUP"):
-                signal.signal(getattr(signal, s), lambda num, _frame: STOP.update(signal=num))
-            sweep(common)
+            for s in ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"):
+                if signal.getsignal(getattr(signal, s)) != signal.SIG_IGN:  # nohup
+                    signal.signal(getattr(signal, s), lambda num, _frame: STOP.update(signal=num))
+            sweep(root, common)
         return {"run": cmd_run, "new": cmd_new, "reset": cmd_reset, "drop": cmd_drop, "list": cmd_list,
                 "sweep": cmd_sweep, "check": cmd_check}[a.cmd](root, common, a)
     except Stopped:  # while the copy was being made; it is deleted again

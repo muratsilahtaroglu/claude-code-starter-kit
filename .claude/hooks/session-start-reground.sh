@@ -309,7 +309,7 @@ COPYPY
 )
 [ -n "$copies_msg" ] && echo "$copies_msg"
 # Copies and temp folders of this project OUTSIDE its tree: one line above COPIES / COPY_GB. Reads only,
-# about 2 s at most (field: 712 GB of forgotten copies under /tmp, found by another project's agent).
+# about 2 s, cut off at 4 s (field: 712 GB of forgotten copies under /tmp, found by another project's agent).
 CLAUDE_PROJECT_DIR="$DIR" python3 "$(dirname "$0")/../temp-copy.py" --hook "$bl_sid" 2>/dev/null
 
 # Block-count check: >3 SESSION blocks in HANDOVER.md → rotation due.
