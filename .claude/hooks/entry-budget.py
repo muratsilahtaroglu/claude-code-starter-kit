@@ -240,7 +240,7 @@ def _msg(bad, cap, name, prof, char_cap=None):
 
 KNOWN_CAP_KEYS = {"HANDOVER", "LESSONS", "TASKS", "RULES", "HANDOVER_BLOCKS", "REVIEW_DAYS",
                   "LESSONS_ENTRY", "TASKS_ENTRY", "TASKS_ENTRY_CHARS", "CONTEXT_KB", "AUDIT_COMMITS",
-                  "AGENT_MEMORY", "PUSHES"}
+                  "AGENT_MEMORY", "PUSHES", "COPIES", "COPY_GB"}
 for _k in LINE_CAPS.values():
     KNOWN_CAP_KEYS |= {_k + "_KB", _k + "_LINE_CHARS", _k + "_LINE_TOKENS"}
 

@@ -1,5 +1,5 @@
 SHELL := /bin/bash  # the test target needs bash (pipefail); assumed at /bin/bash like everywhere mainstream
-.PHONY: setup setup-dev tools-install lint test test-check test-status test-fast run lock audit team-clean team-status context-cost board board-json
+.PHONY: setup setup-dev tools-install lint test test-check test-status test-fast run lock audit team-clean team-status copies context-cost board board-json
 
 setup:  ## Install pinned runtime deps with hash verification
 	pip install --require-hashes -r requirements/base.lock
@@ -62,6 +62,9 @@ team-clean:  ## Agent team: SHOW the twin table (one session-id, several process
 	# §10.42, docs/steering.md). This prints the resolver's table and the WINDOWS to close. It runs
 	# no `kill`: pids are recycled, a frozen `kill <pid>` is a security error — you close the windows.
 	@python3 .claude/team-addresses.py || true
+
+copies:  ## Temp copies/folders of this project OUTSIDE its tree: size, last change, who made them (deletes nothing)
+	@python3 .claude/temp-copy.py list $(if $(CHECK),--check) $(if $(ALL),--all)
 
 team-status:  ## Agent team: what is each lane doing RIGHT NOW (each lane's one-line status file)
 	# The board shows open vs delivered; "being worked on" has no state there. Each worker writes ONE

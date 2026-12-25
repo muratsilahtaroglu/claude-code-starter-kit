@@ -29,5 +29,9 @@ Method:
    concept spelled a second way (case · language · underscore), comparing the numbers — through the
    entry point the user actually hits. Findings from this are new findings, not the item's FAIL.
 
+**Need a second tree** (remove a fix, run a mutant, build an older commit)? `python3 .claude/temp-copy.py run --
+<command>` deletes its copy itself; for a round of several changes `new` once, `reset` between them, `drop` at the
+end. Never a hand-made clone you leave behind.
+
 Do not fix anything — report the verdict + evidence so the parent decides. One skeptic that reproduces
 beats three that nod along.

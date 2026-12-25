@@ -130,6 +130,10 @@ a gate log lost its summary to `-q`+`-q`, and a placeholder key silently routed 
 remote catalog (~20 min/run); every false-reuse case here came from three adversarial verifier
 rounds (seven). KIT-OWNED.
 
+`test_keel_temp_copy.py` — the throwaway-copy tool (`.claude/temp-copy.py`): a copy goes away after success,
+an error, a signal and `kill -9`; nothing without the tool's marker is deleted; secrets are never copied or opened;
+`check` names what only a copy holds; the SessionStart line and its limits.
+
 `test_keel_team_addresses.py` — the identity→address resolver (healthy lane · closed
 window · reverted display name flagged as NAME_MISMATCH not death · one session-id in two windows ·
 unregistered live session · per-identity aggregation so a stale dead row beside a live one stays

@@ -24,6 +24,10 @@
 # PUSHES=1                # pushes a session may make per boundary (/keel-compact · phase end) before
 #                         # push-batch.sh holds the next one once; 0 = off (a topic branch pushed for CI)
 #
+# --- copies and temp folders of this project outside its tree (.claude/temp-copy.py; SessionStart warns) ---
+# COPIES=20               # how many may lie around; 0 = off
+# COPY_GB=10              # how much space they may take together, in GB; 0 = off
+#
 # --- agent teams ---
 # AGENT_MEMORY=8000       # BYTES of reports/team/<agent>/memory.md the agent-memory hook injects
 #                         # (≈ chars in English; the whole output is kept under Claude Code's 10k hook cap;

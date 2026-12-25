@@ -112,3 +112,4 @@ pointer to the survivor instead of deleting it, so no citation dangles.
 - `HANDOVER.md` block (a) one-liner: `keel /keel-update applied @ <template-sha>: <files>`; structural
   changes also land in `docs/architecture.md` (rules.md §1.6). Commit with approval (rules.md §1.3);
   push only with approval (§6).
+- Delete the clone: `rm -rf /tmp/keel-latest` (whoever makes a copy deletes it).

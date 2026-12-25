@@ -1,6 +1,6 @@
 ---
 name: keel-tidy
-description: Layout-hygiene ritual — sweep stray/obsolete files (loose root scripts, dead code, logs, stale scratch), attach EVIDENCE to each (references incl. reports/ citations, test collection; age never decides alone), then triage with approval — module-ize · delete (git is the archive; deletes are a separately-confirmed list, never inside a blanket yes) · scratch/archive/ · gitignore the class. Never touches memory files or the reports/ evidence trail.
+description: Layout-hygiene ritual — sweep stray/obsolete files (loose root scripts, dead code, logs, stale scratch), attach EVIDENCE to each (references incl. reports/ citations, test collection; age never decides alone), then triage with approval — module-ize · delete (git is the archive; deletes are a separately-confirmed list, never inside a blanket yes) · scratch/archive/ · gitignore the class. Also lists the project's copies and temp folders OUTSIDE its tree (session scratchpads, /tmp, worktrees, beside the repo) as a table of their own. Never touches memory files or the reports/ evidence trail.
 ---
 
 # /keel-tidy — the §3.10 sweep: no file left unanswered
@@ -64,3 +64,24 @@ gone for good — flag those rows. Apply only approved rows, never silently.
 - Record: HANDOVER (a) one-liner (`keel-tidy: N moved · M deleted · K ignored`), `architecture.md`
   rows for moves, and a LESSONS `[rule]`/`[gotcha]` line when a junk class earned a `.gitignore`
   pattern. Commit with approval (§1.3).
+
+## 5. Outside the tree — copies and temp folders
+Runs with every tidy; it can also run alone, when the SessionStart line reports leftover copies.
+1. **List (read-only):** `python3 .claude/temp-copy.py list --check --all`. It covers the session temp folders, folders
+   directly under the temp folder that carry the project's name, git worktrees there, and copies beside the repo. Each
+   row says size, last change, which session or agent made it, whether that session runs, and what exists only there.
+2. **Show it as its own table**, never mixed with the in-repo one: folder · size · last change · maker · what only it
+   holds · verdict. Many alike → one row per group with the count, and the exceptions one by one.
+3. **Verdicts.**
+   - *Stays:* work that no commit holds (unless the owner says otherwise about that very row) · a folder a report names
+     as evidence, until the evidence is in the repo · **maker unknown** — several projects can share one user, so it is
+     listed and never deleted · a copy of another session, running or not: "no running process seen" is no proof that it
+     ended. In an agent team each lane deletes its own, and the orchestrator passes the list on.
+   - *May go:* this session's own copies, and those the owner names, where the list says every file is in a commit.
+   - A `SECRET FILE (not opened)` line is a file name only. Never open or hash it; tell the owner it goes with the copy.
+4. **Delete only after an explicit yes** on that table (same rule as step 3). Leave the folder first (`cd`). Run
+   `temp-copy.py check <folder>` again right before, since a copy may have changed since the list. Then: a git worktree →
+   `git worktree remove <folder>` without `--force` · any other folder → `rm -rf -- <folder>`, one full path each, no
+   pattern. Links inside (`.venv`, `node_modules`) go as links; never add a trailing slash to one.
+5. **Then the source:** a script or fixture that left them gets a cleanup of its own (`trap … EXIT`, `finally`). An exit
+   handler does not run after `kill -9`, so the next start should also sweep what carries its own name.

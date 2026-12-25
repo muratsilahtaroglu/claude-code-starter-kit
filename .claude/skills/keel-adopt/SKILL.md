@@ -27,7 +27,8 @@ rsync -av --ignore-existing /tmp/keel-latest/ ./ --exclude=/.git --exclude=/READ
   --exclude=/.claude/last-audit
 ```
 The excludes are the kit's OWN record (its reports, findings, README, license, audit clock), not discipline. No `rsync`
-(Windows): copy with `robocopy /E /XC /XN /XO` and leave the same paths out.
+(Windows): copy with `robocopy /E /XC /XN /XO` and leave the same paths out. Done with the clone, also for the
+hunk-by-hunk merges below? `rm -rf /tmp/keel-latest`.
 
 **Will git carry it?** `git add -n .claude/settings.json .claude/hooks/block-dangerous.sh rules.md` must not
 say "ignored". A project that ignores `.claude/` keeps the hooks and skills on this ONE machine: propose
