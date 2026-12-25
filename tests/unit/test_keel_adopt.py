@@ -37,8 +37,8 @@ def test_the_adopt_command_brings_the_discipline_and_nothing_of_the_kit_itself(t
     project = tmp_path / "project"
     (project / ".git").mkdir(parents=True)
     (project / "CLAUDE.md").write_text("mine\n")
-    command = re.search(r"```bash\n(rm -rf /tmp/keel-latest.*?)```", SKILL.read_text(encoding="utf-8"), re.S).group(1)
-    command = command.replace("/tmp/keel-latest", str(tmp_path / "clone")).replace("<keel>", "file://" + str(kit))
+    command = re.search(r"```bash\n(rm -rf <scratch>/keel-latest.*?)```", SKILL.read_text(encoding="utf-8"), re.S).group(1)
+    command = command.replace("<scratch>/keel-latest", str(tmp_path / "clone")).replace("<keel>", "file://" + str(kit))
     subprocess.run(["bash", "-ec", command], cwd=project, check=True, capture_output=True)
 
     got = {str(p.relative_to(project)) for p in project.rglob("*") if p.is_file()}
@@ -60,7 +60,7 @@ def test_the_readme_leaves_the_same_paths_out_as_the_skill():
 
 
 def test_a_failed_clone_never_copies_a_leftover_folder(tmp_path):
-    for name, path, old in (("README.md", KIT / "README.md", "/tmp/keel/"), ("skill", SKILL, "/tmp/keel-latest/")):
+    for name, path, old in (("README.md", KIT / "README.md", "/tmp/keel/"), ("skill", SKILL, "<scratch>/keel-latest/")):
         blocks = [b for b in re.findall(r"```bash\n(.*?)```", path.read_text(encoding="utf-8"), re.S) if "--ignore-existing" in b]
         if not blocks:
             continue

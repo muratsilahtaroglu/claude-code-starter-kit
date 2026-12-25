@@ -55,6 +55,11 @@
     CITES it**: a probe named by a `reports/` note, ADR or doc is that claim's EVIDENCE (§10.40), so it
     stays put and its AGE is no argument (`/keel-tidy` sweeps by citation, never by date). If layout
     drifts, **tidy up layout first** (`/keel-tidy`).
+    **Outside the project tree: whoever makes a copy of the project deletes it**, and makes it with
+    `python3 .claude/temp-copy.py` (`run` deletes its own, `new` ends with `drop`); scripts that delete what
+    they made, also after an error, are exempt. Temporary work goes only into the session's own temp folder —
+    never beside the project, into the home folder or directly under `/tmp`. Files that must last but stay out
+    of git go to ONE place, which the project names in one line of its CLAUDE.md.
 
 ## 4. Sub-agent usage
 11. Use sub-agents for parallelizable work; but never accept their output blindly — as the main agent,

@@ -19,16 +19,16 @@ Bucket every template path against the repo and report the three lists **before 
 Safe bulk-add of only-missing files (never `cp -r` over the top; never `rm -rf .git`). Copy from a FRESH
 CLONE, never from a kit folder somebody works in: such a folder also holds git-ignored files (its
 `settings.local.json`, `ritual-log`, snapshots of its memory, test logs). `<keel>` = the kit's URL or a local
-kit folder. Run it with `-n` first and read the list:
+kit folder; `<scratch>` = this session's own temp folder (rules.md §3.10). Run it with `-n` first and read the list:
 ```bash
-rm -rf /tmp/keel-latest && git clone --depth 1 <keel> /tmp/keel-latest &&
-rsync -av --ignore-existing /tmp/keel-latest/ ./ --exclude=/.git --exclude=/README.md --exclude=/LICENSE \
+rm -rf <scratch>/keel-latest && git clone --depth 1 <keel> <scratch>/keel-latest &&
+rsync -av --ignore-existing <scratch>/keel-latest/ ./ --exclude=/.git --exclude=/README.md --exclude=/LICENSE \
   --exclude='/reports/2*.md' --exclude='/research/*/findings.md' \
   --exclude=/.claude/last-audit
 ```
 The excludes are the kit's OWN record (its reports, findings, README, license, audit clock), not discipline. No `rsync`
 (Windows): copy with `robocopy /E /XC /XN /XO` and leave the same paths out. Done with the clone, also for the
-hunk-by-hunk merges below? `rm -rf /tmp/keel-latest`.
+hunk-by-hunk merges below? `rm -rf <scratch>/keel-latest`.
 
 **Will git carry it?** `git add -n .claude/settings.json .claude/hooks/block-dangerous.sh rules.md` must not
 say "ignored". A project that ignores `.claude/` keeps the hooks and skills on this ONE machine: propose
